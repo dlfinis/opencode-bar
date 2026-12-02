@@ -3,6 +3,22 @@ import os.log
 
 private let logger = Logger(subsystem: "com.opencodeproviders", category: "MistralProvider")
 
+/// Bounded HTTP timeouts. Without them a stalled Mistral request would hang the
+/// whole refresh cycle, because the default `URLSession.shared` request timeout
+/// is 60 seconds.
+private let mistralRequestTimeout: TimeInterval = 8
+private let mistralResourceTimeout: TimeInterval = 15
+
+/// Session used when no session is injected. It is a single process-wide value
+/// (like `URLSession.shared`) so the timeout configuration is created once and
+/// never leaked through per-provider instances.
+private let mistralDefaultSession: URLSession = {
+    let configuration = URLSessionConfiguration.default
+    configuration.timeoutIntervalForRequest = mistralRequestTimeout
+    configuration.timeoutIntervalForResource = mistralResourceTimeout
+    return URLSession(configuration: configuration)
+}()
+
 /// Provider for Mistral AI organization budget tracking.
 ///
 /// Mistral exposes the current billing period budget through its public
@@ -22,6 +38,17 @@ final class MistralProvider: ProviderProtocol {
     let identifier: ProviderIdentifier = .mistral
     let type: ProviderType = .quotaBased
 
+    /// Billing data moves slowly, so refresh cycles inside this window reuse the
+    /// last successful result instead of re-hitting the API. ProviderManager
+    /// enforces it through `throttledFetchOutcome`, which also means a manual
+    /// refresh right after a successful one costs nothing.
+    let minimumFetchInterval: TimeInterval = 60
+
+    /// Explicit even though it matches the protocol default: when the API is
+    /// briefly unavailable, the last good numbers stay visible in the menu
+    /// instead of the provider row collapsing.
+    let allowsCachedResultOnFetchFailure = true
+
     private let tokenManager: TokenManager
     private let session: URLSession
     private let apiKeyOverride: String?
@@ -32,7 +59,7 @@ final class MistralProvider: ProviderProtocol {
 
     init(
         tokenManager: TokenManager = .shared,
-        session: URLSession = .shared,
+        session: URLSession = mistralDefaultSession,
         apiKey: String? = nil
     ) {
         self.tokenManager = tokenManager
@@ -51,7 +78,17 @@ final class MistralProvider: ProviderProtocol {
             throw ProviderError.authenticationFailed("Mistral API key not available")
         }
 
-        let budget = try await fetchBudget(apiKey: credential.key)
+        // The three endpoints are independent, so they are issued concurrently:
+        // the fetch takes as long as the slowest call instead of the sum of all
+        // three. Budget is required and still throws when it fails, while the
+        // subscription and identity lookups stay best-effort through `try?` so a
+        // failure there can never discard a valid budget response. A throw below
+        // cancels the remaining child tasks.
+        async let budgetResponse = try fetchBudget(apiKey: credential.key)
+        async let subscriptionResponse = try? fetchSubscription(apiKey: credential.key)
+        async let userInfoResponse = try? fetchUserInfo(apiKey: credential.key)
+
+        let budget = try await budgetResponse
 
         // Vibe is the budget the user actually consumes (coding assistant),
         // while the API budget only covers direct inference calls. Prefer Vibe
@@ -65,10 +102,10 @@ final class MistralProvider: ProviderProtocol {
         let secondaryBudget = (vibeBudget != nil && apiBudget != nil) ? apiBudget : nil
         let primaryLabel = vibeBudget != nil ? "Vibe Budget" : "API Budget"
 
-        // The subscription and identity lookups are best-effort: a failure must
-        // not discard a valid budget response.
-        let subscription = try? await fetchSubscription(apiKey: credential.key)
-        let userInfo = try? await fetchUserInfo(apiKey: credential.key)
+        // Both calls were started with the budget request above; awaiting here
+        // only collects their already-running results.
+        let subscription = await subscriptionResponse
+        let userInfo = await userInfoResponse
 
         let usagePercent = min(max(primaryBudget.usagePercentage, 0), 100)
         let remainingPercent = max(0, Int((100.0 - usagePercent).rounded()))
@@ -165,6 +202,9 @@ final class MistralProvider: ProviderProtocol {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        // Per-request bound as well, so an injected session without the tuned
+        // configuration still cannot stall the refresh cycle.
+        request.timeoutInterval = mistralRequestTimeout
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
