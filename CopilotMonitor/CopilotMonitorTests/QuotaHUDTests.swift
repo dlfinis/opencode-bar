@@ -32,6 +32,65 @@ final class QuotaHUDTests: XCTestCase {
         )
     }
 
+    // MARK: - Provider order
+
+    func testProviderOrderIsTotalForEachEnabledProvider() {
+        let enabled = ProviderIdentifier.allCases
+        let ordered = QuotaHUDPresenter.providerOrder(enabled: enabled)
+
+        // The HUD must show every enabled provider: same count, same set.
+        XCTAssertEqual(ordered.count, enabled.count)
+        XCTAssertEqual(Set(ordered), Set(enabled))
+        XCTAssertEqual(Set(ordered).count, ordered.count, "Ordering must not duplicate rows")
+
+        // Deterministic: input order cannot change the result.
+        XCTAssertEqual(ordered, QuotaHUDPresenter.providerOrder(enabled: Array(enabled.reversed())))
+        XCTAssertEqual(ordered, QuotaHUDPresenter.providerOrder(enabled: enabled))
+    }
+
+    func testProviderOrderKeepsEnabledProvidersMissingFromTheOldHardcodedList() {
+        // Regression: this enabled set previously rendered only three rows.
+        let enabled: [ProviderIdentifier] = [.copilot, .codex, .globAI, .antigravity, .mistral, .deepSeek]
+        let ordered = QuotaHUDPresenter.providerOrder(enabled: enabled)
+
+        XCTAssertEqual(ordered.count, 6, "No enabled provider may be dropped")
+        XCTAssertEqual(ordered, [.codex, .antigravity, .mistral, .deepSeek, .copilot, .globAI])
+
+        // Curated identifiers keep their prefix positions ahead of the tail.
+        XCTAssertEqual(Array(ordered.prefix(3)), [.codex, .antigravity, .mistral])
+        // The tail is displayName order: DeepSeek, GitHub Copilot, Glob.AI.
+        XCTAssertEqual(ordered.dropFirst(3).map(\.displayName), ["DeepSeek", "GitHub Copilot", "Glob.AI"])
+    }
+
+    func testProviderOrderFollowsTheCuratedPrefix() {
+        XCTAssertEqual(
+            QuotaHUDPresenter.providerOrder(enabled: [.mistral, .codex, .kimi, .claude, .grok]),
+            [.claude, .kimi, .grok, .codex, .mistral]
+        )
+    }
+
+    func testProviderOrderTailUsesDisplayNameNotRawValue() {
+        // None of these are curated, so the tail decides the whole order.
+        let ordered = QuotaHUDPresenter.providerOrder(enabled: [.copilot, .deepSeek, .globAI])
+
+        XCTAssertEqual(ordered, [.deepSeek, .copilot, .globAI])
+        XCTAssertEqual(ordered.map(\.displayName), ["DeepSeek", "GitHub Copilot", "Glob.AI"])
+        // The same input sorted by rawValue would start with "copilot".
+        XCTAssertNotEqual(ordered.map(\.rawValue), ordered.map(\.rawValue).sorted())
+    }
+
+    func testProviderOrderOfEmptyInputIsEmpty() {
+        XCTAssertEqual(QuotaHUDPresenter.providerOrder(enabled: []), [])
+    }
+
+    func testProviderOrderCollapsesDuplicatedInput() {
+        let duplicated: [ProviderIdentifier] = [.mistral, .copilot, .mistral, .deepSeek, .copilot]
+        let ordered = QuotaHUDPresenter.providerOrder(enabled: duplicated)
+
+        XCTAssertEqual(ordered, [.mistral, .deepSeek, .copilot])
+        XCTAssertEqual(Set(ordered).count, ordered.count)
+    }
+
     // MARK: - Binding
 
     func testBindingCodableRoundTrip() throws {

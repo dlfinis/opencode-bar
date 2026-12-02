@@ -79,6 +79,62 @@ struct QuotaHUDSnapshot: Equatable {
 enum QuotaHUDPresenter {
     static let maxVisibleRows = 14
 
+    /// Preferred display order for the HUD.
+    ///
+    /// This is a display prefix, not a whitelist: identifiers missing from it
+    /// still get a row, after this prefix, sorted by `displayName`. Callers pass
+    /// the user's enabled set, so a newly added provider can never be silently
+    /// dropped from the HUD the way a hardcoded call-site list allowed.
+    private static let curatedProviderOrder: [ProviderIdentifier] = [
+        .claude,
+        .kimi,
+        .minimaxCodingPlan,
+        .openCodeGo,
+        .kiro,
+        .grok,
+        .codex,
+        .commandCode,
+        .cursor,
+        .zaiCodingPlan,
+        .nanoGpt,
+        .antigravity,
+        .chutes,
+        .synthetic,
+        .mistral
+    ]
+
+    /// Deterministic, total HUD row order for a set of enabled providers.
+    ///
+    /// The result contains exactly the enabled identifiers: duplicates collapse
+    /// (first occurrence wins), the curated prefix keeps its own order, and every
+    /// remaining identifier is ordered alphabetically by `displayName` with
+    /// `rawValue` as a tiebreaker, so the tail position is stable instead of
+    /// depending on dictionary or declaration order. Empty input returns empty.
+    ///
+    /// Pure: no UserDefaults, no window, no NSApp.
+    static func providerOrder(enabled: [ProviderIdentifier]) -> [ProviderIdentifier] {
+        let uniqueEnabled = deduplicated(enabled)
+        // Sets keep membership checks O(1) so the whole function stays O(n).
+        let enabledSet = Set(uniqueEnabled)
+        let curated = curatedProviderOrder.filter { enabledSet.contains($0) }
+        let curatedSet = Set(curated)
+        let remainder = uniqueEnabled
+            .filter { !curatedSet.contains($0) }
+            .sorted { lhs, rhs in
+                if lhs.displayName != rhs.displayName {
+                    return lhs.displayName < rhs.displayName
+                }
+                return lhs.rawValue < rhs.rawValue
+            }
+        return curated + remainder
+    }
+
+    /// Removes repeated elements while preserving first-occurrence order.
+    private static func deduplicated(_ identifiers: [ProviderIdentifier]) -> [ProviderIdentifier] {
+        var seen = Set<ProviderIdentifier>()
+        return identifiers.filter { seen.insert($0).inserted }
+    }
+
     /// True when the row reserves its second line for a detail or a bar.
     static func showsDetail(for row: QuotaHUDRow) -> Bool {
         if let detail = row.detailText?.trimmingCharacters(in: .whitespacesAndNewlines),

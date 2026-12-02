@@ -848,19 +848,18 @@ final class StatusBarController: NSObject {
     /// Builds the HUD content from the same cached results the menu renders, so
     /// the HUD never triggers extra network work.
     private func quotaHUDSnapshot() -> QuotaHUDSnapshot {
-        let order: [ProviderIdentifier] = [
-            .claude, .kimi, .minimaxCodingPlan, .openCodeGo, .kiro, .grok, .codex,
-            .commandCode, .cursor, .zaiCodingPlan, .nanoGpt, .antigravity, .chutes,
-            .synthetic, .mistral,
-        ]
+        // Ordered by the presenter from the live enabled set: a curated display
+        // prefix, then every other enabled provider by display name. A fixed
+        // literal here once dropped providers the user had actually enabled.
+        let order = QuotaHUDPresenter.providerOrder(
+            enabled: ProviderIdentifier.allCases.filter { isProviderEnabled($0) }
+        )
 
         var rows: [QuotaHUDRow] = []
         rows.reserveCapacity(order.count)
         var hiddenCount = 0
 
         for identifier in order {
-            guard isProviderEnabled(identifier) else { continue }
-
             if providerResults[identifier] == nil, loadingProviders.contains(identifier) {
                 rows.append(QuotaHUDRow(
                     title: identifier.displayName,
@@ -947,6 +946,7 @@ final class StatusBarController: NSObject {
         footerParts.append("R refresh")
         footerParts.append("Esc close")
 
+        debugLog("QuickQuota: snapshot rows=\(rows.count) enabled=\(order.count) names=[\(rows.map { $0.title }.joined(separator: ", "))]")
         return QuotaHUDSnapshot(rows: rows, footerText: footerParts.joined(separator: " · "))
     }
 
