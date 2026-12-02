@@ -48,7 +48,7 @@ Download the latest `.dmg` file from the [**Releases**](https://github.com/opggi
 | **Nano-GPT** | Quota-based | Weekly input tokens quota, USD/NANO balance |
 | **Kimi for Coding (Kimi K2.5)** | Quota-based | Usage limits, membership level, reset time |
 | **MiniMax Coding Plan** | Quota-based | 5h/weekly quotas, Anthropic-style dual-window submenu, OpenCode auth |
-| **Mistral** | Quota-based | Vibe/API budget usage, currency, reset time |
+| **Mistral** | Quota-based | Vibe/API budget usage, currency, reset time, OpenCode auth or macOS Keychain credential |
 | **OpenCode Go** | Quota-based | 5h/weekly/monthly usage windows, model API validation, OpenCode auth |
 | **Grok** | Quota-based | Monthly usage, reset time, email-scoped subscription settings, local session tokens |
 | **Z.AI Coding Plan** | Quota-based | Token/MCP and Lite session/weekly quotas, model usage, tool usage (24h) |

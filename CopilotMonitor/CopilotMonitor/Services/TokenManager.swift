@@ -4354,32 +4354,107 @@ final class TokenManager: @unchecked Sendable {
         return auth.deepseek?.key
     }
 
+    /// macOS Keychain entry written by the Mistral Vibe login flow.
+    private static let mistralKeychainService = "ai.mistral.vibe"
+    private static let mistralKeychainAccount = "MISTRAL_API_KEY"
+
     /// Resolves the Mistral API key and the source it came from.
     ///
     /// OpenCode credentials (legacy `auth.json` or the v2 `opencode.db`
-    /// credential store) take precedence, then `opencode.json`
+    /// credential store) take precedence, then the macOS Keychain entry that the
+    /// Mistral Vibe login writes, then `opencode.json`
     /// (`provider.mistral.options.apiKey`), then `MISTRAL_API_KEY`.
     /// - Returns: The API key plus a human-readable source label, or nil.
     func getMistralAPIKeyWithSource() -> (key: String, source: String)? {
-        if let key = readOpenCodeAuth()?.mistral?.key.trimmingCharacters(in: .whitespacesAndNewlines),
-           !key.isEmpty {
-            return (key, lastFoundAuthPath?.path ?? "OpenCode credential store")
+        resolveMistralAPIKey(
+            authStore: {
+                guard let key = readOpenCodeAuth()?.mistral?.key else { return nil }
+                return (key, lastFoundAuthPath?.path ?? "OpenCode credential store")
+            },
+            keychain: { mistralKeychainAPIKey() },
+            config: {
+                guard let config = readOpenCodeConfigJSON(),
+                      let key = nestedString(in: config, path: ["provider", "mistral", "options", "apiKey"]) else {
+                    return nil
+                }
+                return (key, lastFoundOpenCodeConfigPath?.path ?? "opencode.json")
+            },
+            environment: {
+                guard let key = ProcessInfo.processInfo.environment["MISTRAL_API_KEY"] else { return nil }
+                return (key, "MISTRAL_API_KEY")
+            }
+        )
+    }
+
+    /// Priority chain for the Mistral credential sources, kept as a separate
+    /// method so tests can drive every source without touching real files or the
+    /// user's Keychain.
+    ///
+    /// Sources are queried in order and stop at the first usable candidate, so a
+    /// missing or blank higher-priority source never shadows the ones below it.
+    func resolveMistralAPIKey(
+        authStore: () -> (key: String, source: String)?,
+        keychain: () -> (key: String, source: String)?,
+        config: () -> (key: String, source: String)?,
+        environment: () -> (key: String, source: String)?
+    ) -> (key: String, source: String)? {
+        if let candidate = usableMistralCandidate(authStore()) {
+            return candidate
+        }
+        if let candidate = usableMistralCandidate(keychain()) {
+            return candidate
+        }
+        if let candidate = usableMistralCandidate(config()) {
+            return candidate
+        }
+        return usableMistralCandidate(environment())
+    }
+
+    /// Trims a candidate key and rejects empty values so a blank entry from a
+    /// higher-priority source cannot hide a usable one below it.
+    private func usableMistralCandidate(_ candidate: (key: String, source: String)?) -> (key: String, source: String)? {
+        guard let candidate else { return nil }
+        let key = candidate.key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        return (key, candidate.source)
+    }
+
+    /// Reads the Mistral API key from the macOS Keychain.
+    ///
+    /// The OpenCode v2 credential store only records the login method for the
+    /// `mistral-vibe` integration and carries no secret, so when the user
+    /// authenticated through Mistral directly the Keychain is the only place the
+    /// key exists. The read goes through `readKeychainPasswordData`, which
+    /// shells out to `/usr/bin/security` to avoid Keychain ACL prompts.
+    ///
+    /// Only the source is logged; the secret never reaches a log line.
+    private func mistralKeychainAPIKey() -> (key: String, source: String)? {
+        let service = Self.mistralKeychainService
+        let label = "macOS Keychain (\(service))"
+
+        if let key = keychainSecretString(service: service, account: Self.mistralKeychainAccount) {
+            logger.info("Resolved Mistral API key from \(label, privacy: .public)")
+            return (key, label)
         }
 
-        if let config = readOpenCodeConfigJSON(),
-           let key = nestedString(in: config, path: ["provider", "mistral", "options", "apiKey"])?
-               .trimmingCharacters(in: .whitespacesAndNewlines),
-           !key.isEmpty {
-            return (key, lastFoundOpenCodeConfigPath?.path ?? "opencode.json")
+        // Same service, different account layout: retry without the constraint.
+        if let key = keychainSecretString(service: service, account: nil) {
+            logger.info("Resolved Mistral API key from \(label, privacy: .public) without an account constraint")
+            return (key, label)
         }
 
-        if let key = ProcessInfo.processInfo.environment["MISTRAL_API_KEY"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !key.isEmpty {
-            return (key, "MISTRAL_API_KEY")
-        }
-
+        logger.debug("No usable Mistral API key found in \(label, privacy: .public)")
         return nil
+    }
+
+    /// Reads one Keychain secret as a trimmed, non-empty string.
+    private func keychainSecretString(service: String, account: String?) -> String? {
+        guard let data = readKeychainPasswordData(service: service, account: account),
+              let raw = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
     }
 
     /// Gets Mistral API key from the resolved credential sources.

@@ -932,4 +932,78 @@ final class TokenManagerTests: XCTestCase {
             "Expected JSONC input to remain valid after stripping comments"
         )
     }
+
+    // MARK: - Mistral credential priority chain
+
+    private func mistralCandidate(_ key: String, _ source: String) -> (key: String, source: String)? {
+        (key, source)
+    }
+
+    func testMistralChainPrefersKeychainOverConfigAndEnvironment() {
+        let result = TokenManager.shared.resolveMistralAPIKey(
+            authStore: { nil },
+            keychain: { self.mistralCandidate("keychain-key", "macOS Keychain (ai.mistral.vibe)") },
+            config: { self.mistralCandidate("config-key", "/tmp/opencode.json") },
+            environment: { self.mistralCandidate("env-key", "MISTRAL_API_KEY") }
+        )
+
+        XCTAssertEqual(result?.key, "keychain-key")
+        XCTAssertEqual(result?.source, "macOS Keychain (ai.mistral.vibe)")
+    }
+
+    func testMistralChainKeepsOpenCodeCredentialStoreAboveKeychain() {
+        var keychainWasQueried = false
+
+        let result = TokenManager.shared.resolveMistralAPIKey(
+            authStore: { self.mistralCandidate("auth-store-key", "/tmp/auth.json") },
+            keychain: {
+                keychainWasQueried = true
+                return self.mistralCandidate("keychain-key", "macOS Keychain (ai.mistral.vibe)")
+            },
+            config: { self.mistralCandidate("config-key", "/tmp/opencode.json") },
+            environment: { self.mistralCandidate("env-key", "MISTRAL_API_KEY") }
+        )
+
+        XCTAssertEqual(result?.key, "auth-store-key")
+        XCTAssertEqual(result?.source, "/tmp/auth.json")
+        // The chain short-circuits, so the Keychain process is never spawned.
+        XCTAssertFalse(keychainWasQueried)
+    }
+
+    func testMistralChainFallsThroughBlankHigherPriorityCandidates() {
+        let result = TokenManager.shared.resolveMistralAPIKey(
+            authStore: { self.mistralCandidate("   ", "/tmp/auth.json") },
+            keychain: { nil },
+            config: { self.mistralCandidate("\tconfig-key\n", "/tmp/opencode.json") },
+            environment: { self.mistralCandidate("env-key", "MISTRAL_API_KEY") }
+        )
+
+        // A whitespace-only credential must not shadow lower sources, and the
+        // returned key is trimmed.
+        XCTAssertEqual(result?.key, "config-key")
+        XCTAssertEqual(result?.source, "/tmp/opencode.json")
+    }
+
+    func testMistralChainFallsBackToEnvironmentLast() {
+        let result = TokenManager.shared.resolveMistralAPIKey(
+            authStore: { nil },
+            keychain: { nil },
+            config: { nil },
+            environment: { self.mistralCandidate("env-key", "MISTRAL_API_KEY") }
+        )
+
+        XCTAssertEqual(result?.key, "env-key")
+        XCTAssertEqual(result?.source, "MISTRAL_API_KEY")
+    }
+
+    func testMistralChainReturnsNilWhenNoSourceIsUsable() {
+        let result = TokenManager.shared.resolveMistralAPIKey(
+            authStore: { nil },
+            keychain: { self.mistralCandidate("", "macOS Keychain (ai.mistral.vibe)") },
+            config: { nil },
+            environment: { nil }
+        )
+
+        XCTAssertNil(result)
+    }
 }
