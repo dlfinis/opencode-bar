@@ -374,6 +374,22 @@ Quit (⌘Q)
 | **Pay-as-you-go** | `Pay-as-you-go: $XX.XX` | Sum of all pay-as-you-go provider costs (OpenRouter + OpenCode Zen) |
 | **Quota Status** | `Quota Status: $XXX/m` | Shows total monthly subscription cost if any quota-based providers have subscription settings configured. If no subscriptions are set, shows just "Quota Status". |
 
+#### Credential Status Labels
+
+A provider row states why its numbers are not available instead of showing a bare
+`Error` or silently keeping the last value:
+
+| Label | Meaning | Recovery |
+|-------|---------|----------|
+| `No Credentials` | The provider has no usable local credential. | Sign in through the provider's own tool. |
+| `Token Expired` | A credential exists but the service rejects it. | The submenu offers `Run 'codex login'`, which runs the provider CLI sign-in and refetches. |
+| `Sign-in required` | Alibaba Token Plan usage stopped updating because the Bailian console session died. | The submenu offers `Run 'bl auth login'`. |
+| `Stale` | The last official sample is older than three missed polls (45 minutes). The percentage shown is historical. | Refresh; if it stays stale, re-authenticate. |
+| `Error` | Network or parsing failure. | See the provider submenu for the reported reason. |
+
+Signing in always belongs to the owning CLI. OpenCode Bar never refreshes a token it
+does not own, because rotating a token used by another tool logs that tool out.
+
 ##### Status Bar Options
 
 - **Menu Bar Display**: Choose one of `Total Cost`, `Icon Only`, or `Only Show`.

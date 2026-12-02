@@ -36,6 +36,9 @@
 		A454D8C42F30548900E355E3 /* ZaiCodingPlanProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A454D8C32F30548900E355E3 /* ZaiCodingPlanProvider.swift */; };
 		DE5E1B4A2C3D4E5F6A7B8C9DF /* DeepSeekProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5E1B4A2C3D4E5F6A7B8C9DE /* DeepSeekProvider.swift */; };
 		MISTRALAPP11111111111111 /* MistralProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = MISTRALFILE222222222222 /* MistralProvider.swift */; };
+		OKC1BXS2DHP0JC5IFS7HKWYC /* GlobalHotKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = MIQ6ECYH3TB2CGICN9H3CBPK /* GlobalHotKeyManager.swift */; };
+		I6AC8OMMYBBE3RRBZNKA4992 /* QuotaHUDPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = HWN1B6FXBEAMQ1SZ8UD325R5 /* QuotaHUDPanel.swift */; };
+		XMEJJMQUT2W88X3TENWIJ48M /* QuotaHUDTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DIRHHA967BF2S0TTMQY4WH56 /* QuotaHUDTests.swift */; };
 		MINIMAXAPP11111111111111 /* MiniMaxProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = MINIMAXFILE2222222222222 /* MiniMaxProvider.swift */; };
 		OCGOAPP11111111111111 /* OpenCodeGoProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = OCGOFILE2222222222222 /* OpenCodeGoProvider.swift */; };
 		GROKAPP11111111111111 /* GrokProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = GROKFILE2222222222222 /* GrokProvider.swift */; };
@@ -185,6 +188,9 @@
 		A454D8C32F30548900E355E3 /* ZaiCodingPlanProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZaiCodingPlanProvider.swift; sourceTree = "<group>"; };
 		DE5E1B4A2C3D4E5F6A7B8C9DE /* DeepSeekProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekProvider.swift; sourceTree = "<group>"; };
 		MISTRALFILE222222222222 /* MistralProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MistralProvider.swift; sourceTree = "<group>"; };
+		MIQ6ECYH3TB2CGICN9H3CBPK /* GlobalHotKeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalHotKeyManager.swift; sourceTree = "<group>"; };
+		HWN1B6FXBEAMQ1SZ8UD325R5 /* QuotaHUDPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaHUDPanel.swift; sourceTree = "<group>"; };
+		DIRHHA967BF2S0TTMQY4WH56 /* QuotaHUDTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaHUDTests.swift; sourceTree = "<group>"; };
 		CONFIGSHARED111111111111 /* Shared.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Shared.xcconfig; sourceTree = "<group>"; };
 		CONFIGEXAMPLE11111111111 /* Local.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig.example; sourceTree = "<group>"; };
 		MINIMAXFILE2222222222222 /* MiniMaxProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniMaxProvider.swift; sourceTree = "<group>"; };
@@ -395,6 +401,7 @@
 				F22222222222222222222222 /* UsagePredictor.swift */,
 				DBF0C48368166F3AD0C79F92 /* TokenManager.swift */,
 				18F40F1AC76A49A9B9DF74B0 /* ProviderManager.swift */,
+				MIQ6ECYH3TB2CGICN9H3CBPK /* GlobalHotKeyManager.swift */,
 				2707EF99248FCDEFDEE3DA9C /* BrowserCookieService.swift */,
 				9B1085A77EF4A58E5B5EC71B /* CopilotHistoryService.swift */,
 			);
@@ -407,6 +414,7 @@
 				AD0CA52627AF05BD67B56E /* StatusBarIconView.swift */,
 				3FEE31A8C4560737353C8578 /* SwiftUI */,
 				24BD2AE5B12FABC3E915AE27 /* MultiProviderStatusBarIconView.swift */,
+				HWN1B6FXBEAMQ1SZ8UD325R5 /* QuotaHUDPanel.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -485,6 +493,7 @@
 				CLIFMTTESTFR1111111111 /* CLIFormatterTests.swift */,
 				DEEPSKIPTESTFR1111111 /* DeepSeekProviderTests.swift */,
 				MISTRALTSTFR11111111111 /* MistralProviderTests.swift */,
+				DIRHHA967BF2S0TTMQY4WH56 /* QuotaHUDTests.swift */,
 				MINIMAXTESTFR11111111111 /* MiniMaxProviderTests.swift */,
 				OCGOTESTFR11111111111 /* OpenCodeGoProviderTests.swift */,
 				GROKTESTFR11111111111 /* GrokProviderTests.swift */,
@@ -732,6 +741,8 @@
 				6E20731420660405A73659A3 /* ModernApp.swift in Sources */,
 				CB4724DEB2377B892281E8CD /* ModernStatusBarIconView.swift in Sources */,
 				E92DAE297D071D146591E201 /* MultiProviderStatusBarIconView.swift in Sources */,
+				OKC1BXS2DHP0JC5IFS7HKWYC /* GlobalHotKeyManager.swift in Sources */,
+				I6AC8OMMYBBE3RRBZNKA4992 /* QuotaHUDPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -764,6 +775,7 @@
 			OCZENTESTBF111111111111 /* OpenCodeZenProviderTests.swift in Sources */,
 			CLAUDETESTBF11111111111 /* ClaudeProviderTests.swift in Sources */,
 			ZAITESTBF11111111111111 /* ZaiCodingPlanProviderTests.swift in Sources */,
+			XMEJJMQUT2W88X3TENWIJ48M /* QuotaHUDTests.swift in Sources */,
 		);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

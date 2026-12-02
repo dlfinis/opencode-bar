@@ -116,6 +116,12 @@ final class StatusBarController: NSObject {
     private var providerResults: [ProviderIdentifier: ProviderResult] = [:]
     private var loadingProviders: Set<ProviderIdentifier> = []
     private var enabledProvidersMenu: NSMenu!
+    private var quickQuotaPresetMenu: NSMenu!
+    /// When the cached provider data was last refreshed. The HUD footer reports
+    /// this moment instead of render time so a stale snapshot never claims to be
+    /// freshly updated.
+    private var quotaHUDUpdatedAt: Date?
+    private let cautionUsageThreshold: Double = 75.0
     private var lastProviderErrors: [ProviderIdentifier: String] = [:]
     private var viewErrorDetailsItem: NSMenuItem!
     private var orphanedSubscriptionKeys: [String] = []
@@ -295,6 +301,8 @@ final class StatusBarController: NSObject {
         debugLog("setupNotificationObservers completed")
         startRefreshTimer()
         debugLog("startRefreshTimer completed")
+        setupQuickQuota()
+        debugLog("setupQuickQuota completed")
         checkAndPromptGitHubStar()
         debugLog("checkAndPromptGitHubStar called")
         logger.info("Init completed")
@@ -517,6 +525,34 @@ final class StatusBarController: NSObject {
         shareSnapshotItem.target = self
         menu.addItem(shareSnapshotItem)
         debugLog("setupMenu: Share Usage Snapshot menu item added")
+
+        // Quick Quota: global shortcut that floats a compact quota HUD. Menu
+        // construction only reads the persisted preset, it never registers a
+        // hot key, so menu-only tests stay side-effect free.
+        let quickQuotaItem = NSMenuItem(title: "Quick Quota", action: nil, keyEquivalent: "")
+        quickQuotaItem.image = NSImage(systemSymbolName: "gauge.with.dots.needle.bottom.50percent", accessibilityDescription: "Quick Quota")
+        let quickQuotaMenu = NSMenu()
+        let showQuotaItem = NSMenuItem(title: "Show Quota Now", action: #selector(quickQuotaShowClicked), keyEquivalent: "")
+        showQuotaItem.image = NSImage(systemSymbolName: "rectangle.center.inset.filled", accessibilityDescription: "Show Quota Now")
+        showQuotaItem.target = self
+        quickQuotaMenu.addItem(showQuotaItem)
+        quickQuotaMenu.addItem(NSMenuItem.separator())
+
+        quickQuotaPresetMenu = NSMenu()
+        for preset in HotKeyPreset.allCases {
+            let item = NSMenuItem(title: preset.menuTitle, action: #selector(quickQuotaPresetSelected(_:)), keyEquivalent: preset.keyEquivalent)
+            item.keyEquivalentModifierMask = preset.modifierFlags
+            item.target = self
+            item.representedObject = preset.rawValue
+            quickQuotaPresetMenu.addItem(item)
+        }
+        let presetHeaderItem = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
+        presetHeaderItem.submenu = quickQuotaPresetMenu
+        quickQuotaMenu.addItem(presetHeaderItem)
+        quickQuotaItem.submenu = quickQuotaMenu
+        menu.addItem(quickQuotaItem)
+        updateQuickQuotaPresetMenu()
+        debugLog("setupMenu: Quick Quota menu item added")
 
         menu.addItem(NSMenuItem.separator())
 
@@ -773,6 +809,178 @@ final class StatusBarController: NSObject {
         debugLog("fetchUsage: Task created")
     }
 
+    // MARK: - Quick Quota HUD
+
+    /// Wires the global shortcut to the quota HUD. Only called when background
+    /// services are enabled so menu-only tests never register a system hot key.
+    private func setupQuickQuota() {
+        QuotaHUDPanel.shared.onRefreshRequest = { [weak self] in
+            guard let self else { return }
+            self.debugLog("QuickQuota: refresh requested from the HUD")
+            self.refreshClicked()
+        }
+        GlobalHotKeyManager.shared.onPress = { [weak self] in
+            self?.toggleQuickQuotaHUD()
+        }
+
+        let preset = GlobalHotKeyManager.shared.currentPreset()
+        let registered = GlobalHotKeyManager.shared.apply(preset)
+        debugLog("QuickQuota: preset=\(preset.rawValue) registered=\(registered)")
+        logger.info("QuickQuota: shortcut preset \(preset.rawValue, privacy: .public) registered=\(registered, privacy: .public)")
+    }
+
+    private func toggleQuickQuotaHUD() {
+        QuotaHUDPanel.shared.toggle(snapshot: quotaHUDSnapshot(), anchorX: statusItemAnchorScreenX())
+        debugLog("QuickQuota: toggled, visible=\(QuotaHUDPanel.shared.isVisible)")
+    }
+
+    private func refreshQuickQuotaIfNeeded() {
+        guard QuotaHUDPanel.shared.isVisible else { return }
+        QuotaHUDPanel.shared.update(snapshot: quotaHUDSnapshot())
+    }
+
+    /// Screen-space x of the status item, used to anchor the HUD under the icon.
+    private func statusItemAnchorScreenX() -> CGFloat? {
+        guard let window = statusItem?.button?.window else { return nil }
+        return window.frame.midX
+    }
+
+    /// Builds the HUD content from the same cached results the menu renders, so
+    /// the HUD never triggers extra network work.
+    private func quotaHUDSnapshot() -> QuotaHUDSnapshot {
+        let order: [ProviderIdentifier] = [
+            .claude, .kimi, .minimaxCodingPlan, .openCodeGo, .kiro, .grok, .codex,
+            .commandCode, .cursor, .zaiCodingPlan, .nanoGpt, .antigravity, .chutes,
+            .synthetic, .mistral,
+        ]
+
+        var rows: [QuotaHUDRow] = []
+        rows.reserveCapacity(order.count)
+        var hiddenCount = 0
+
+        for identifier in order {
+            guard isProviderEnabled(identifier) else { continue }
+
+            if providerResults[identifier] == nil, loadingProviders.contains(identifier) {
+                rows.append(QuotaHUDRow(
+                    title: identifier.displayName,
+                    valueText: "Refreshing",
+                    detailText: nil,
+                    percentUsed: nil,
+                    status: .loading
+                ))
+                continue
+            }
+
+            guard let result = providerResults[identifier] else {
+                if let message = lastProviderErrors[identifier] {
+                    rows.append(QuotaHUDRow(
+                        title: identifier.displayName,
+                        valueText: errorMenuStatus(for: message).title,
+                        detailText: nil,
+                        percentUsed: nil,
+                        status: .unavailable
+                    ))
+                }
+                continue
+            }
+
+            let usedPercent = min(max(result.usage.usagePercentage, 0), 100)
+            let leftPercent = UsagePercentDisplayFormatter.wholePercent(from: max(0, 100 - usedPercent))
+            var details: [String] = []
+
+            if let limit = result.details?.limit, limit > 0 {
+                let symbol = result.details?.balanceCurrencySymbol ?? "$"
+                let usedAmount = result.details?.monthlyUsage ?? 0
+                let remaining = result.details?.limitRemaining ?? max(0, limit - usedAmount)
+                details.append(String(format: "%@%.2f of %@%.2f left", symbol, remaining, symbol, limit))
+            }
+            if let secondary = result.details?.secondaryUsage {
+                let secondaryPercent = UsagePercentDisplayFormatter.wholePercent(from: secondary)
+                let label = result.details?.mistralPrimaryBudgetLabel != nil ? "API" : "Secondary"
+                details.append("\(label) window \(secondaryPercent)% used")
+            }
+            if let reset = result.details?.resetPeriod?.trimmingCharacters(in: .whitespacesAndNewlines), !reset.isEmpty {
+                details.append("Resets \(reset)")
+            }
+
+            let status: QuotaHUDStatus
+            if usedPercent >= criticalUsageThreshold {
+                status = .critical
+            } else if usedPercent >= cautionUsageThreshold {
+                status = .caution
+            } else {
+                status = .normal
+            }
+
+            rows.append(QuotaHUDRow(
+                title: identifier.displayName,
+                valueText: "\(leftPercent)% left",
+                detailText: details.isEmpty ? nil
+                    : QuotaHUDPresenter.truncated(details.joined(separator: " · "), limit: 58),
+                percentUsed: usedPercent,
+                status: status
+            ))
+        }
+
+        if rows.count > QuotaHUDPresenter.maxVisibleRows {
+            hiddenCount = rows.count - QuotaHUDPresenter.maxVisibleRows
+            rows = Array(rows.prefix(QuotaHUDPresenter.maxVisibleRows))
+        }
+
+        var footerParts: [String] = []
+        if let updatedAt = quotaHUDUpdatedAt {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "HH:mm:ss"
+            footerParts.append("Updated \(formatter.string(from: updatedAt))")
+        } else if rows.isEmpty {
+            footerParts.append("No quota providers enabled")
+        }
+        if hiddenCount > 0 {
+            footerParts.append("\(hiddenCount) more in the menu")
+        }
+        let glyph = GlobalHotKeyManager.shared.currentPreset().glyphTitle
+        if !glyph.isEmpty {
+            footerParts.append("\(glyph) toggle")
+        }
+        footerParts.append("R refresh")
+        footerParts.append("Esc close")
+
+        return QuotaHUDSnapshot(rows: rows, footerText: footerParts.joined(separator: " · "))
+    }
+
+    @objc private func quickQuotaShowClicked() {
+        let snapshot = quotaHUDSnapshot()
+        if QuotaHUDPanel.shared.isVisible {
+            QuotaHUDPanel.shared.update(snapshot: snapshot)
+        } else {
+            QuotaHUDPanel.shared.toggle(snapshot: snapshot, anchorX: statusItemAnchorScreenX())
+        }
+        debugLog("QuickQuota: shown from the menu with \(snapshot.rows.count) rows")
+    }
+
+    @objc private func quickQuotaPresetSelected(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let preset = HotKeyPreset(rawValue: rawValue) else { return }
+        let applied = GlobalHotKeyManager.shared.setPreset(preset)
+        updateQuickQuotaPresetMenu()
+        debugLog("QuickQuota: preset \(rawValue) applied=\(applied)")
+        if !applied {
+            logger.warning("QuickQuota: shortcut \(rawValue, privacy: .public) could not be registered")
+            NSSound.beep()
+        }
+    }
+
+    private func updateQuickQuotaPresetMenu() {
+        guard let quickQuotaPresetMenu else { return }
+        let current = GlobalHotKeyManager.shared.currentPreset()
+        for item in quickQuotaPresetMenu.items {
+            guard let rawValue = item.representedObject as? String else { continue }
+            item.state = rawValue == current.rawValue ? .on : .off
+        }
+    }
+
     // MARK: - Multi-Provider Fetch
 
      private func fetchMultiProviderData(
@@ -850,6 +1058,7 @@ final class StatusBarController: NSObject {
                 isProviderEnabled(identifier)
             }
             self.lastProviderErrors = filteredErrors
+            self.quotaHUDUpdatedAt = Date()
 
            for identifier in filteredResults.keys {
                loadingProviders.remove(identifier)
@@ -1599,6 +1808,9 @@ final class StatusBarController: NSObject {
 
       private func updateMultiProviderMenu() {
           debugLog("updateMultiProviderMenu: started")
+          // The HUD is independent from menu tracking: refresh it even when the
+          // menu rebuild is deferred, so a visible HUD never shows stale rows.
+          refreshQuickQuotaIfNeeded()
           if isMainMenuTracking {
               hasDeferredMenuRebuild = true
               hasDeferredStatusBarRefresh = true
@@ -3822,6 +4034,7 @@ final class StatusBarController: NSObject {
     @objc private func quitClicked() {
         logger.info("⌨️ [Keyboard] ⌘Q Quit triggered")
         debugLog("⌨️ quitClicked: ⌘Q shortcut activated")
+        QuotaHUDPanel.shared.hide()
         NSApp.terminate(nil)
     }
 
