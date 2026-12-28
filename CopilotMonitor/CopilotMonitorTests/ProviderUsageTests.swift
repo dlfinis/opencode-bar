@@ -297,6 +297,26 @@ final class ProviderUsageTests: XCTestCase {
         )
     }
 
+    func testProviderDisplayPolicyClassifiesExpiredCredentials() {
+        XCTAssertTrue(ProviderDisplayPolicy.isTokenExpiredError("Network error: HTTP 401 token_expired"))
+        XCTAssertTrue(ProviderDisplayPolicy.isTokenExpiredError("Authentication failed: Token expired or invalid"))
+        XCTAssertTrue(
+            ProviderDisplayPolicy.isTokenExpiredError(
+                "Network error: HTTP 401 Provided authentication token is expired. Please try signing in again."
+            )
+        )
+        XCTAssertFalse(ProviderDisplayPolicy.isTokenExpiredError("Network error: HTTP 500 server_error"))
+        XCTAssertFalse(
+            ProviderDisplayPolicy.isTokenExpiredError("Authentication failed: No OpenAI accounts configured")
+        )
+    }
+
+    func testProviderDisplayPolicyExposesReloginCommandOnlyForCodex() {
+        XCTAssertEqual(ProviderDisplayPolicy.reloginCommand(for: .codex), "codex login")
+        XCTAssertNil(ProviderDisplayPolicy.reloginCommand(for: .claude))
+        XCTAssertNil(ProviderDisplayPolicy.reloginCommand(for: .openRouter))
+    }
+
     func testProviderManagerUsesMinimumFetchIntervalForClaude() async {
         let provider = CountingStubProvider(
             identifier: .claude,

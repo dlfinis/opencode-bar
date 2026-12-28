@@ -1006,4 +1006,368 @@ final class TokenManagerTests: XCTestCase {
 
         XCTAssertNil(result)
     }
+
+    // MARK: - OpenAI Token Refresh Gates (native Codex + multi-auth)
+
+    private func makeOpenAIAuthAccount(
+        source: OpenAIAuthSource,
+        authSource: String = "/tmp/auth.json",
+        accessToken: String = "old-access-token",
+        refreshToken: String? = "old-refresh-token",
+        expiresAt: Date? = nil,
+        credentialType: OpenAICredentialType = .oauthBearer,
+        idToken: String? = "old-id-token"
+    ) -> OpenAIAuthAccount {
+        OpenAIAuthAccount(
+            accessToken: accessToken,
+            accountId: "acct_test",
+            externalUsageAccountId: nil,
+            email: "user@example.com",
+            authSource: authSource,
+            sourceLabels: ["Test"],
+            source: source,
+            credentialType: credentialType,
+            refreshToken: refreshToken,
+            expiresAt: expiresAt,
+            idToken: idToken
+        )
+    }
+
+    func testCanRefreshNativeCodexOAuthAccountWithRefreshToken() {
+        let account = makeOpenAIAuthAccount(source: .codexAuth)
+
+        XCTAssertTrue(TokenManager.shared.canRefreshOpenAIMultiAuthAccount(account))
+    }
+
+    func testCannotRefreshNativeCodexAccountWithoutRefreshToken() {
+        let account = makeOpenAIAuthAccount(source: .codexAuth, refreshToken: nil)
+
+        XCTAssertFalse(TokenManager.shared.canRefreshOpenAIMultiAuthAccount(account))
+    }
+
+    func testCannotRefreshNativeCodexAPIKeyAccount() {
+        // Non-empty refresh token on purpose: this test must isolate the
+        // credential-type gate, not the missing-refresh-token gate.
+        let account = makeOpenAIAuthAccount(
+            source: .codexAuth,
+            accessToken: "sk-test-fake",
+            refreshToken: "old-refresh-token",
+            credentialType: .apiKey,
+            idToken: nil
+        )
+
+        XCTAssertFalse(TokenManager.shared.canRefreshOpenAIMultiAuthAccount(account))
+    }
+
+    func testCanStillRefreshOpenCodeMultiAuthAccount() {
+        let account = makeOpenAIAuthAccount(source: .openCodeMultiAuth)
+
+        XCTAssertTrue(TokenManager.shared.canRefreshOpenAIMultiAuthAccount(account))
+    }
+
+    func testNativeCodexAccountNeedsRefreshWhenTokenExpired() {
+        let expired = makeOpenAIAuthAccount(
+            source: .codexAuth,
+            expiresAt: Date().addingTimeInterval(-60)
+        )
+        let valid = makeOpenAIAuthAccount(
+            source: .codexAuth,
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        let unknown = makeOpenAIAuthAccount(source: .codexAuth, expiresAt: nil)
+
+        XCTAssertTrue(TokenManager.shared.openAIMultiAuthAccountNeedsRefresh(expired))
+        XCTAssertFalse(TokenManager.shared.openAIMultiAuthAccountNeedsRefresh(valid))
+        XCTAssertFalse(TokenManager.shared.openAIMultiAuthAccountNeedsRefresh(unknown))
+    }
+
+    // MARK: - Native Codex auth.json Refresh Write-Back
+
+    private final class RefreshMockURLProtocol: URLProtocol {
+        static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+        override static func canInit(with request: URLRequest) -> Bool {
+            true
+        }
+
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+            request
+        }
+
+        override func startLoading() {
+            guard let handler = RefreshMockURLProtocol.requestHandler else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+
+            do {
+                let (response, data) = try handler(request)
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+
+        override func stopLoading() {}
+    }
+
+    private func makeTemporaryCodexAuthFile(contents: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codex-native-refresh-tests", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileURL = directory.appendingPathComponent("auth.json", isDirectory: false)
+        try contents.write(to: fileURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        return fileURL
+    }
+
+    private func removeTemporaryAuthDirectory(_ fileURL: URL) {
+        try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+    }
+
+    private static let nativeCodexAuthFixture = """
+    {
+      "OPENAI_API_KEY": null,
+      "auth_mode": "chatgpt",
+      "last_refresh": "2026-01-01T00:00:00.000000Z",
+      "tokens": {
+        "access_token": "old-access-token",
+        "account_id": "acct_test",
+        "id_token": "old-id-token",
+        "refresh_token": "old-refresh-token",
+        "login_owner_id": "owner-123",
+        "oauth_provenance": {"source": "codex-cli"}
+      },
+      "unknown_future_key": {"keep": true}
+    }
+    """
+
+    private func readNativeAuthTokens(from fileURL: URL) throws -> (root: [String: Any], tokens: [String: Any]) {
+        let data = try Data(contentsOf: fileURL)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let tokens = try XCTUnwrap(root["tokens"] as? [String: Any])
+        return (root, tokens)
+    }
+
+    func testPersistRefreshUpdatesNativeCodexAuthJSONAndPreservesOtherKeys() throws {
+        let fileURL = try makeTemporaryCodexAuthFile(contents: Self.nativeCodexAuthFixture)
+        defer { removeTemporaryAuthDirectory(fileURL) }
+
+        // Snapshot the unknown-key content BEFORE the write-back so preservation
+        // can be asserted as exact content equality, not just presence.
+        let beforeData = try Data(contentsOf: fileURL)
+        let beforeRoot = try XCTUnwrap(JSONSerialization.jsonObject(with: beforeData) as? [String: Any])
+        let beforeTokens = try XCTUnwrap(beforeRoot["tokens"] as? [String: Any])
+        let beforeUnknownTopLevel = try XCTUnwrap(beforeRoot["unknown_future_key"] as? [String: Any])
+        let beforeProvenance = try XCTUnwrap(beforeTokens["oauth_provenance"] as? [String: Any])
+
+        let original = makeOpenAIAuthAccount(source: .codexAuth, authSource: fileURL.path)
+        let refreshed = makeOpenAIAuthAccount(
+            source: .codexAuth,
+            authSource: fileURL.path,
+            accessToken: "new-access-token",
+            refreshToken: "new-refresh-token",
+            idToken: "new-id-token"
+        )
+
+        try TokenManager.shared.persistOpenAIMultiAuthRefresh(original: original, refreshed: refreshed)
+
+        let (root, tokens) = try readNativeAuthTokens(from: fileURL)
+        XCTAssertEqual(tokens["access_token"] as? String, "new-access-token")
+        XCTAssertEqual(tokens["refresh_token"] as? String, "new-refresh-token")
+        XCTAssertEqual(tokens["id_token"] as? String, "new-id-token")
+
+        // Whole-content preservation: build the expected dictionary as the before
+        // snapshot with ONLY the legitimate write-back mutations applied
+        // (tokens.access_token/refresh_token/id_token + top-level last_refresh),
+        // then require exact deep equality. This catches unknown-key loss AND
+        // unexpected sibling mutations anywhere in the file.
+        var expected = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: beforeData, options: [.mutableContainers]) as? [String: Any]
+        )
+        var expectedTokens = try XCTUnwrap(expected["tokens"] as? [String: Any])
+        expectedTokens["access_token"] = "new-access-token"
+        expectedTokens["refresh_token"] = "new-refresh-token"
+        expectedTokens["id_token"] = "new-id-token"
+        expected["tokens"] = expectedTokens
+        // last_refresh is time-dependent; pin it to the actual value here and
+        // verify its exact format separately below.
+        expected["last_refresh"] = root["last_refresh"]
+        XCTAssertEqual(
+            root as NSDictionary,
+            expected as NSDictionary,
+            "Write-back must change only tokens.access_token/refresh_token/id_token and last_refresh; every other key must be preserved exactly"
+        )
+
+        // Keys untouched by the refresh must be preserved verbatim.
+        XCTAssertEqual(tokens["account_id"] as? String, "acct_test")
+        XCTAssertEqual(tokens["login_owner_id"] as? String, "owner-123")
+
+        // Unknown keys must keep their exact content, before vs after.
+        let afterProvenance = try XCTUnwrap(tokens["oauth_provenance"] as? [String: Any])
+        XCTAssertEqual(afterProvenance["source"] as? String, beforeProvenance["source"] as? String)
+        XCTAssertTrue(root["OPENAI_API_KEY"] is NSNull, "OPENAI_API_KEY must be preserved even when null")
+        XCTAssertEqual(root["auth_mode"] as? String, "chatgpt")
+        let afterUnknownTopLevel = try XCTUnwrap(root["unknown_future_key"] as? [String: Any])
+        XCTAssertEqual(
+            afterUnknownTopLevel["keep"] as? Bool,
+            beforeUnknownTopLevel["keep"] as? Bool,
+            "Unknown top-level key content must be preserved exactly"
+        )
+
+        // last_refresh must match the Codex CLI format (UTC, 6-digit fractional seconds).
+        let lastRefresh = try XCTUnwrap(root["last_refresh"] as? String)
+        XCTAssertNotNil(
+            lastRefresh.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$"#, options: .regularExpression),
+            "last_refresh should match the Codex CLI format, got: \(lastRefresh)"
+        )
+
+        // Original 0600 permissions must survive the atomic write.
+        let permissions = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: fileURL.path)[.posixPermissions] as? NSNumber
+        )
+        XCTAssertEqual(permissions.uint16Value, 0o600)
+    }
+
+    func testRefreshKeepsNativeTokensWhenOAuthResponseOmitsNewOnes() async throws {
+        let fileURL = try makeTemporaryCodexAuthFile(contents: Self.nativeCodexAuthFixture)
+        defer { removeTemporaryAuthDirectory(fileURL) }
+
+        // Drive the full refresh core with an OAuth response that carries neither
+        // refresh_token nor id_token: it must fall back to the original values and
+        // the persisted file must keep them.
+        RefreshMockURLProtocol.requestHandler = { request in
+            let body = "{\"access_token\":\"fallback-new-access\",\"expires_in\":3600}"
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(string: "https://auth.openai.com/oauth/token")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (response, Data(body.utf8))
+        }
+        defer { RefreshMockURLProtocol.requestHandler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RefreshMockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+
+        let account = makeOpenAIAuthAccount(source: .codexAuth, authSource: fileURL.path)
+        let refreshed = try await TokenManager.shared.refreshOpenAIMultiAuthAccount(account, session: session)
+
+        XCTAssertEqual(refreshed.accessToken, "fallback-new-access")
+        XCTAssertEqual(refreshed.refreshToken, "old-refresh-token", "Refresh token must fall back to the original")
+        XCTAssertEqual(refreshed.idToken, "old-id-token", "ID token must fall back to the original")
+
+        let (_, tokens) = try readNativeAuthTokens(from: fileURL)
+        XCTAssertEqual(tokens["access_token"] as? String, "fallback-new-access")
+        XCTAssertEqual(tokens["refresh_token"] as? String, "old-refresh-token")
+        XCTAssertEqual(tokens["id_token"] as? String, "old-id-token")
+    }
+
+    func testPersistRefreshStillUpdatesMultiAuthStorageAccounts() throws {
+        let contents = """
+        {
+          "accounts": [
+            {
+              "accessToken": "old-access-token",
+              "refreshToken": "old-refresh-token",
+              "idToken": "old-id-token"
+            }
+          ]
+        }
+        """
+        let fileURL = try makeTemporaryCodexAuthFile(contents: contents)
+        defer { removeTemporaryAuthDirectory(fileURL) }
+
+        let original = makeOpenAIAuthAccount(source: .openCodeMultiAuth, authSource: fileURL.path)
+        let refreshed = makeOpenAIAuthAccount(
+            source: .openCodeMultiAuth,
+            authSource: fileURL.path,
+            accessToken: "new-access-token",
+            refreshToken: "new-refresh-token",
+            idToken: "new-id-token"
+        )
+
+        try TokenManager.shared.persistOpenAIMultiAuthRefresh(original: original, refreshed: refreshed)
+
+        let data = try Data(contentsOf: fileURL)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let accounts = try XCTUnwrap(root["accounts"] as? [[String: Any]])
+        let stored = try XCTUnwrap(accounts.first)
+
+        XCTAssertEqual(stored["accessToken"] as? String, "new-access-token")
+        XCTAssertEqual(stored["refreshToken"] as? String, "new-refresh-token")
+        XCTAssertEqual(stored["idToken"] as? String, "new-id-token")
+    }
+
+    func testNativeCodexRefreshReturnsRefreshedAccountWhenPersistFails() async throws {
+        RefreshMockURLProtocol.requestHandler = { request in
+            let body = """
+            {"access_token":"persist-failure-new-access","refresh_token":"persist-failure-new-refresh","expires_in":3600}
+            """
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(string: "https://auth.openai.com/oauth/token")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (response, Data(body.utf8))
+        }
+        defer { RefreshMockURLProtocol.requestHandler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RefreshMockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+
+        // Persist target does not exist, so the write-back fails after a successful
+        // OAuth rotation. The rotated tokens must still be returned for in-memory use.
+        let account = makeOpenAIAuthAccount(
+            source: .codexAuth,
+            authSource: "/nonexistent/codex-native-refresh/auth.json"
+        )
+
+        let refreshed = try await TokenManager.shared.refreshOpenAIMultiAuthAccount(account, session: session)
+
+        XCTAssertEqual(refreshed.accessToken, "persist-failure-new-access")
+        XCTAssertEqual(refreshed.refreshToken, "persist-failure-new-refresh")
+        XCTAssertEqual(refreshed.source, .codexAuth)
+    }
+
+    func testMultiAuthRefreshReturnsRefreshedAccountWhenPersistFails() async throws {
+        RefreshMockURLProtocol.requestHandler = { request in
+            let body = """
+            {"access_token":"multi-auth-persist-failure-access","refresh_token":"multi-auth-persist-failure-refresh","expires_in":3600}
+            """
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(string: "https://auth.openai.com/oauth/token")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (response, Data(body.utf8))
+        }
+        defer { RefreshMockURLProtocol.requestHandler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RefreshMockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+
+        // Persist target does not exist, so the multi-auth write-back fails after a
+        // successful OAuth rotation; the rotated tokens must still be returned for
+        // in-memory use (same accepted persist-failure path as the native source).
+        let account = makeOpenAIAuthAccount(
+            source: .openCodeMultiAuth,
+            authSource: "/nonexistent/codex-multi-auth-refresh/accounts.json"
+        )
+
+        let refreshed = try await TokenManager.shared.refreshOpenAIMultiAuthAccount(account, session: session)
+
+        XCTAssertEqual(refreshed.accessToken, "multi-auth-persist-failure-access")
+        XCTAssertEqual(refreshed.refreshToken, "multi-auth-persist-failure-refresh")
+        XCTAssertEqual(refreshed.source, .openCodeMultiAuth)
+    }
 }

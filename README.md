@@ -453,6 +453,12 @@ If `oc-chatgpt-multi-auth` is installed and OpenCode sets `provider.openai.optio
 
 OpenCode Bar also reads `provider.openai.options.apiKey` from the OpenCode configuration. API-key accounts require an external codex-lb usage endpoint configured through `opencode-bar.codex.usageURL`. When its response includes `upstream_limits`, those account-level quota windows take precedence over per-key `limits`.
 
+### "Token Expired" on ChatGPT
+ChatGPT access tokens issued by `codex login` last about ten days. When they expire, the
+usage endpoint answers `HTTP 401 token_expired` and the row becomes `ChatGPT (Token Expired)`.
+Run `codex login` (or use the `Run 'codex login'` item in that submenu) to sign in again; the
+app never refreshes that token itself.
+
 ### GitHub Copilot not showing
 GitHub Copilot accounts are discovered from multiple sources (in priority order):
 1. **OpenCode auth** — `copilot` entry in OpenCode `auth.json`

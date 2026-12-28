@@ -7,6 +7,16 @@ final class CodexProvider: ProviderProtocol {
     let identifier: ProviderIdentifier = .codex
     let type: ProviderType = .quotaBased
 
+    private let tokenManager: TokenManager
+    private let session: URLSession
+
+    /// Defaults keep production behavior; tests inject a stubbed session (and a
+    /// shared TokenManager) to exercise refresh-and-retry without network access.
+    init(tokenManager: TokenManager = .shared, session: URLSession = .shared) {
+        self.tokenManager = tokenManager
+        self.session = session
+    }
+
     struct DecodedUsagePayload {
         let usage: ProviderUsage
         let details: DetailedUsage
@@ -331,7 +341,7 @@ final class CodexProvider: ProviderProtocol {
     }
 
     func fetch() async throws -> ProviderResult {
-        let accounts = TokenManager.shared.getOpenAIAccounts()
+        let accounts = tokenManager.getOpenAIAccounts()
 
         guard !accounts.isEmpty else {
             logger.error("No OpenAI accounts found for Codex")
@@ -339,18 +349,22 @@ final class CodexProvider: ProviderProtocol {
         }
 
         var candidates: [CodexAccountCandidate] = []
+        var failures: [String] = []
         for account in accounts {
             do {
                 let candidate = try await fetchUsageForAccount(account)
                 candidates.append(candidate)
             } catch {
-                logger.warning("Codex account fetch failed (\(account.authSource)): \(error.localizedDescription)")
+                let message = error.localizedDescription
+                failures.append("\(account.authSource): \(message)")
+                logger.warning("Codex account fetch failed (\(account.authSource)): \(message)")
             }
         }
 
         guard !candidates.isEmpty else {
-            logger.error("Failed to fetch Codex usage for any account")
-            throw ProviderError.providerError("All Codex account fetches failed")
+            let surfaced = Self.surfacedError(forFailures: failures)
+            logger.error("Failed to fetch Codex usage for any account: \(failures.joined(separator: " | "))")
+            throw surfaced
         }
 
         let merged = CandidateDedupe.merge(
@@ -383,7 +397,9 @@ final class CodexProvider: ProviderProtocol {
         )
     }
 
-    private struct CodexAccountCandidate {
+    /// Internal (was private) so the refresh-and-retry test can observe the
+    /// result of fetchUsageForAccount via @testable import.
+    struct CodexAccountCandidate {
         let accountId: String?
         let usage: ProviderUsage
         let details: DetailedUsage
@@ -461,7 +477,9 @@ final class CodexProvider: ProviderProtocol {
         )
     }
 
-    private func fetchUsageForAccount(_ account: OpenAIAuthAccount) async throws -> CodexAccountCandidate {
+    /// Internal (not private) so @testable unit coverage can exercise the
+    /// proactive-refresh and 401 refresh-and-retry paths with a stubbed session.
+    func fetchUsageForAccount(_ account: OpenAIAuthAccount) async throws -> CodexAccountCandidate {
         // Always fetch fresh; never trust plugin caches (they go stale when OpenAI changes windows).
         // Cache-only sources (e.g. opencode-anthropic-auth) carry an empty token and must throw
         // so the dedupe pipeline keeps only sources that can actually fetch.
@@ -472,13 +490,13 @@ final class CodexProvider: ProviderProtocol {
         var account = account
         var didRefresh = false
 
-        if TokenManager.shared.openAIMultiAuthAccountNeedsRefresh(account) {
+        if tokenManager.openAIMultiAuthAccountNeedsRefresh(account) {
             do {
-                account = try await TokenManager.shared.refreshOpenAIMultiAuthAccount(account)
+                account = try await tokenManager.refreshOpenAIMultiAuthAccount(account, session: session)
                 didRefresh = true
-                logger.info("Codex retry will use refreshed OpenAI multi-auth token")
+                logger.info("Codex retry will use refreshed OpenAI token")
             } catch {
-                logger.warning("OpenAI multi-auth token refresh before Codex request failed: \(error.localizedDescription)")
+                logger.warning("OpenAI token refresh before Codex request failed: \(error.localizedDescription)")
             }
         }
 
@@ -487,18 +505,18 @@ final class CodexProvider: ProviderProtocol {
         } catch {
             guard !didRefresh,
                   isUnauthorizedError(error),
-                  TokenManager.shared.canRefreshOpenAIMultiAuthAccount(account) else {
+                  tokenManager.canRefreshOpenAIMultiAuthAccount(account) else {
                 throw error
             }
 
-            logger.info("Codex API returned 401 for OpenAI multi-auth account; refreshing token and retrying once")
-            let refreshedAccount = try await TokenManager.shared.refreshOpenAIMultiAuthAccount(account)
+            logger.info("Codex API returned 401 for OpenAI OAuth account; refreshing token and retrying once")
+            let refreshedAccount = try await tokenManager.refreshOpenAIMultiAuthAccount(account, session: session)
             return try await fetchUsageForResolvedAccount(refreshedAccount)
         }
     }
 
     private func fetchUsageForResolvedAccount(_ account: OpenAIAuthAccount) async throws -> CodexAccountCandidate {
-        let endpointConfiguration = TokenManager.shared.getCodexEndpointConfiguration()
+        let endpointConfiguration = tokenManager.getCodexEndpointConfiguration()
         let url = try codexUsageURL(for: endpointConfiguration, account: account)
 
         var request = URLRequest(url: url)
@@ -514,7 +532,7 @@ final class CodexProvider: ProviderProtocol {
             )
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             logger.error("Invalid response type from Codex API")
@@ -522,6 +540,12 @@ final class CodexProvider: ProviderProtocol {
         }
 
         guard httpResponse.statusCode == 200 else {
+            // Keep the "HTTP <code>" prefix: the refresh-and-retry path matches on it.
+            let reason = Self.apiErrorReason(from: data)
+            if let reason {
+                logger.error("Codex API request failed with status code: \(httpResponse.statusCode) (\(reason, privacy: .public))")
+                throw ProviderError.networkError("HTTP \(httpResponse.statusCode) \(reason)")
+            }
             logger.error("Codex API request failed with status code: \(httpResponse.statusCode)")
             throw ProviderError.networkError("HTTP \(httpResponse.statusCode)")
         }
@@ -545,6 +569,55 @@ final class CodexProvider: ProviderProtocol {
             return false
         }
         return message.contains("HTTP 401")
+    }
+
+    /// Turns the collapsed "every account failed" state into an actionable error.
+    /// An expired credential is the common real cause and the user can fix it, so it
+    /// is surfaced as an authentication failure naming the re-login command instead of
+    /// a generic provider error.
+    static func surfacedError(forFailures failures: [String]) -> ProviderError {
+        guard !failures.isEmpty else {
+            return .providerError("All Codex account fetches failed")
+        }
+
+        if failures.contains(where: { ProviderDisplayPolicy.isTokenExpiredError($0) || $0.contains("HTTP 401") }) {
+            return .authenticationFailed("ChatGPT access token expired. Run 'codex login' to sign in again.")
+        }
+
+        let detail = failures.prefix(3).joined(separator: "; ")
+        let shortened = detail.count > 180 ? String(detail.prefix(180)) + "..." : detail
+        return .providerError("All Codex account fetches failed: \(shortened)")
+    }
+
+    /// Extracts the machine-readable reason from a rejected usage response (for
+    /// example `token_expired`) so the error states why it failed. The body shape
+    /// differs per endpoint, so both the nested and flat error forms are tried.
+    static func apiErrorReason(from data: Data) -> String? {
+        struct NestedError: Decodable {
+            let code: String?
+            let message: String?
+        }
+        struct ErrorBody: Decodable {
+            let error: NestedError?
+            let code: String?
+            let message: String?
+        }
+
+        guard let body = try? JSONDecoder().decode(ErrorBody.self, from: data) else {
+            return nil
+        }
+
+        if let code = body.error?.code ?? body.code,
+           !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return code.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let message = (body.error?.message ?? body.message)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let message, !message.isEmpty else {
+            return nil
+        }
+        return String(message.prefix(120))
     }
 
     private func buildCachedUsageCandidate(

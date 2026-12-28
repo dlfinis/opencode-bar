@@ -5,12 +5,55 @@ final class CodexProviderTests: XCTestCase {
     
     var provider: CodexProvider!
     
+    /// Stubs every request from the injected ephemeral session: OAuth refresh on
+    /// auth.openai.com, usage fetch on any other host (direct ChatGPT endpoint or
+    /// an external codex-lb endpoint resolved from local config).
+    private final class StubURLProtocol: URLProtocol {
+        static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+        static var refreshRequests: [URLRequest] = []
+        static var usageRequests: [URLRequest] = []
+
+        static func reset() {
+            requestHandler = nil
+            refreshRequests = []
+            usageRequests = []
+        }
+
+        override static func canInit(with request: URLRequest) -> Bool {
+            true
+        }
+
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+            request
+        }
+
+        override func startLoading() {
+            guard let handler = StubURLProtocol.requestHandler else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+
+            do {
+                let (response, data) = try handler(request)
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+
+        override func stopLoading() {}
+    }
+    
     override func setUp() {
         super.setUp()
+        StubURLProtocol.reset()
         provider = CodexProvider()
     }
     
     override func tearDown() {
+        StubURLProtocol.reset()
         provider = nil
         super.tearDown()
     }
@@ -684,6 +727,295 @@ final class CodexProviderTests: XCTestCase {
         // No limits → no used percentage; provider shows 0% used (100 remaining)
         XCTAssertEqual(payload.usage.remainingQuota, 100)
         XCTAssertEqual(try XCTUnwrap(payload.details.monthlyCost), 5.0, accuracy: 0.001)
+    }
+
+    // MARK: - Expired Credential Surfacing
+
+    func testApiErrorReasonPrefersNestedErrorCode() {
+        let json = """
+        {"error":{"message":"Provided authentication token is expired. Please try signing in again.",\
+        "type":"invalid_request_error","code":"token_expired"},"status":401}
+        """
+
+        XCTAssertEqual(CodexProvider.apiErrorReason(from: Data(json.utf8)), "token_expired")
+    }
+
+    func testApiErrorReasonReadsFlatErrorCode() {
+        let json = """
+        {"code":"token_expired","message":"Provided authentication token is expired."}
+        """
+
+        XCTAssertEqual(CodexProvider.apiErrorReason(from: Data(json.utf8)), "token_expired")
+    }
+
+    func testApiErrorReasonFallsBackToMessage() {
+        let json = """
+        {"error":{"message":"Usage endpoint is unavailable"}}
+        """
+
+        XCTAssertEqual(CodexProvider.apiErrorReason(from: Data(json.utf8)), "Usage endpoint is unavailable")
+    }
+
+    func testApiErrorReasonReturnsNilForUnusableBody() {
+        XCTAssertNil(CodexProvider.apiErrorReason(from: Data("<html>gateway</html>".utf8)))
+        XCTAssertNil(CodexProvider.apiErrorReason(from: Data()))
+    }
+
+    func testSurfacedErrorMarksExpiredTokenAsActionableAuthFailure() {
+        let failures = [
+            "/Users/test/.codex/auth.json: Network error: HTTP 401 token_expired"
+        ]
+
+        guard case .authenticationFailed(let message) = CodexProvider.surfacedError(forFailures: failures) else {
+            return XCTFail("Expected authenticationFailed, got \(CodexProvider.surfacedError(forFailures: failures))")
+        }
+
+        XCTAssertTrue(message.lowercased().contains("token expired"))
+        XCTAssertTrue(message.contains("codex login"))
+        XCTAssertTrue(ProviderDisplayPolicy.isTokenExpiredError(message))
+    }
+
+    func testSurfacedErrorKeepsFailureCauseWhenNotAuthentication() {
+        let failures = [
+            "/Users/test/.codex/auth.json: Network error: HTTP 503 upstream_unavailable"
+        ]
+
+        guard case .providerError(let message) = CodexProvider.surfacedError(forFailures: failures) else {
+            return XCTFail("Expected providerError, got \(CodexProvider.surfacedError(forFailures: failures))")
+        }
+
+        XCTAssertTrue(message.contains("HTTP 503"))
+        XCTAssertFalse(ProviderDisplayPolicy.isTokenExpiredError(message))
+    }
+
+    func testSurfacedErrorWithoutFailuresStaysGeneric() {
+        guard case .providerError(let message) = CodexProvider.surfacedError(forFailures: []) else {
+            return XCTFail("Expected providerError for an empty failure list")
+        }
+
+        XCTAssertEqual(message, "All Codex account fetches failed")
+    }
+
+    func testSurfacedErrorTruncatesLongFailureDetail() {
+        let failures = (1...5).map { index in
+            "/Users/test/.codex/auth.json: Network error: HTTP 500 reason-\(index) \(String(repeating: "x", count: 120))"
+        }
+
+        guard case .providerError(let message) = CodexProvider.surfacedError(forFailures: failures) else {
+            return XCTFail("Expected providerError")
+        }
+
+        XCTAssertTrue(message.hasSuffix("..."))
+        XCTAssertLessThanOrEqual(message.count, 220)
+    }
+
+    // MARK: - Native Codex Refresh-and-Retry (source: .codexAuth, ~/.codex/auth.json)
+
+    private func makeStubbedSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+
+    private func makeTemporaryCodexAuthFile(contents: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codex-native-retry-tests", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileURL = directory.appendingPathComponent("auth.json", isDirectory: false)
+        try contents.write(to: fileURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        return fileURL
+    }
+
+    private func removeTemporaryAuthDirectory(_ fileURL: URL) {
+        try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+    }
+
+    private static let nativeCodexAuthFixture = """
+    {
+      "OPENAI_API_KEY": null,
+      "last_refresh": "2026-01-01T00:00:00.000000Z",
+      "tokens": {
+        "access_token": "old-access-token",
+        "account_id": "acct_test",
+        "id_token": "old-id-token",
+        "refresh_token": "old-refresh-token"
+      }
+    }
+    """
+
+    private func makeNativeCodexAccount(expiresAt: Date?, authSource: String) -> OpenAIAuthAccount {
+        OpenAIAuthAccount(
+            accessToken: "old-access-token",
+            accountId: "acct_test",
+            externalUsageAccountId: nil,
+            email: "user@example.com",
+            authSource: authSource,
+            sourceLabels: ["Codex"],
+            source: .codexAuth,
+            credentialType: .oauthBearer,
+            refreshToken: "old-refresh-token",
+            expiresAt: expiresAt,
+            idToken: "old-id-token"
+        )
+    }
+
+    private func stubbedResponse(_ url: URL, statusCode: Int) -> HTTPURLResponse {
+        HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+    }
+
+    private func refreshResponseData() -> Data {
+        Data("""
+        {"access_token":"new-access-token","refresh_token":"new-refresh-token","id_token":"new-id-token","expires_in":3600}
+        """.utf8)
+    }
+
+    private func codexUsageResponseData() -> Data {
+        // Minimal standard (direct ChatGPT) usage response, same shape the
+        // decodeUsagePayload unit tests use for oauthBearer accounts.
+        Data("""
+        {
+          "plan_type": "pro",
+          "rate_limit": {
+            "primary_window": {"used_percent": 10, "reset_after_seconds": 3600},
+            "secondary_window": {"used_percent": 5, "reset_after_seconds": 7200}
+          }
+        }
+        """.utf8)
+    }
+
+    func testFetchUsageForAccountRetriesNativeCodexOnceAfter401Refresh() async throws {
+        let fileURL = try makeTemporaryCodexAuthFile(contents: Self.nativeCodexAuthFixture)
+        defer { removeTemporaryAuthDirectory(fileURL) }
+
+        StubURLProtocol.requestHandler = { request in
+            guard let url = request.url else {
+                throw URLError(.badURL)
+            }
+            if url.host == "auth.openai.com" {
+                StubURLProtocol.refreshRequests.append(request)
+                return (self.stubbedResponse(url, statusCode: 200), self.refreshResponseData())
+            }
+            // Usage endpoint (direct ChatGPT host or external codex-lb host).
+            StubURLProtocol.usageRequests.append(request)
+            if StubURLProtocol.usageRequests.count == 1 {
+                let body = "{\"error\":{\"message\":\"token_expired\"}}"
+                return (self.stubbedResponse(url, statusCode: 401), Data(body.utf8))
+            }
+            return (self.stubbedResponse(url, statusCode: 200), self.codexUsageResponseData())
+        }
+
+        let stubbedProvider = CodexProvider(tokenManager: .shared, session: makeStubbedSession())
+        // Token still valid: the proactive gate must NOT fire; only the 401 triggers refresh.
+        let account = makeNativeCodexAccount(expiresAt: Date().addingTimeInterval(3600), authSource: fileURL.path)
+
+        let candidate = try await stubbedProvider.fetchUsageForAccount(account)
+
+        XCTAssertEqual(candidate.accountId, "acct_test")
+        XCTAssertEqual(StubURLProtocol.refreshRequests.count, 1, "Exactly one refresh must happen (no loop)")
+        XCTAssertEqual(StubURLProtocol.usageRequests.count, 2, "Initial request plus a single retry")
+        XCTAssertEqual(
+            StubURLProtocol.usageRequests.first?.value(forHTTPHeaderField: "Authorization"),
+            "Bearer old-access-token",
+            "First attempt must use the pre-refresh token"
+        )
+        XCTAssertEqual(
+            StubURLProtocol.usageRequests.last?.value(forHTTPHeaderField: "Authorization"),
+            "Bearer new-access-token",
+            "Retry must use the rotated token"
+        )
+
+        // Rotated tokens must be written back to the native auth.json fixture.
+        let data = try Data(contentsOf: fileURL)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let tokens = try XCTUnwrap(root["tokens"] as? [String: Any])
+        XCTAssertEqual(tokens["access_token"] as? String, "new-access-token")
+        XCTAssertEqual(tokens["refresh_token"] as? String, "new-refresh-token")
+    }
+
+    func testFetchUsageForAccountRefreshesExpiredNativeCodexTokenProactively() async throws {
+        let fileURL = try makeTemporaryCodexAuthFile(contents: Self.nativeCodexAuthFixture)
+        defer { removeTemporaryAuthDirectory(fileURL) }
+
+        StubURLProtocol.requestHandler = { request in
+            guard let url = request.url else {
+                throw URLError(.badURL)
+            }
+            if url.host == "auth.openai.com" {
+                StubURLProtocol.refreshRequests.append(request)
+                return (self.stubbedResponse(url, statusCode: 200), self.refreshResponseData())
+            }
+            StubURLProtocol.usageRequests.append(request)
+            return (self.stubbedResponse(url, statusCode: 200), self.codexUsageResponseData())
+        }
+
+        let stubbedProvider = CodexProvider(tokenManager: .shared, session: makeStubbedSession())
+        let account = makeNativeCodexAccount(expiresAt: Date().addingTimeInterval(-3600), authSource: fileURL.path)
+
+        let candidate = try await stubbedProvider.fetchUsageForAccount(account)
+
+        XCTAssertEqual(StubURLProtocol.refreshRequests.count, 1)
+        XCTAssertEqual(StubURLProtocol.usageRequests.count, 1, "No 401 expected after proactive refresh")
+        XCTAssertEqual(
+            StubURLProtocol.usageRequests.first?.value(forHTTPHeaderField: "Authorization"),
+            "Bearer new-access-token",
+            "Usage request must already use the rotated token"
+        )
+        XCTAssertNotNil(candidate)
+
+        let data = try Data(contentsOf: fileURL)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let tokens = try XCTUnwrap(root["tokens"] as? [String: Any])
+        XCTAssertEqual(tokens["access_token"] as? String, "new-access-token")
+    }
+
+    func testFetchUsageForAccountDoesNotRetryNativeAccountWithoutRefreshToken() async throws {
+        let fileURL = try makeTemporaryCodexAuthFile(contents: Self.nativeCodexAuthFixture)
+        defer { removeTemporaryAuthDirectory(fileURL) }
+
+        StubURLProtocol.requestHandler = { request in
+            guard let url = request.url else {
+                throw URLError(.badURL)
+            }
+            if url.host == "auth.openai.com" {
+                StubURLProtocol.refreshRequests.append(request)
+                return (self.stubbedResponse(url, statusCode: 200), self.refreshResponseData())
+            }
+            StubURLProtocol.usageRequests.append(request)
+            let body = "{\"error\":{\"message\":\"token_expired\"}}"
+            return (self.stubbedResponse(url, statusCode: 401), Data(body.utf8))
+        }
+
+        let stubbedProvider = CodexProvider(tokenManager: .shared, session: makeStubbedSession())
+        var account = makeNativeCodexAccount(expiresAt: Date().addingTimeInterval(3600), authSource: fileURL.path)
+        account = OpenAIAuthAccount(
+            accessToken: account.accessToken,
+            accountId: account.accountId,
+            externalUsageAccountId: account.externalUsageAccountId,
+            email: account.email,
+            authSource: account.authSource,
+            sourceLabels: account.sourceLabels,
+            source: account.source,
+            credentialType: account.credentialType,
+            refreshToken: nil,
+            expiresAt: account.expiresAt,
+            idToken: account.idToken
+        )
+
+        do {
+            _ = try await stubbedProvider.fetchUsageForAccount(account)
+            XCTFail("Expected the 401 to propagate for a non-refreshable account")
+        } catch {
+            guard case ProviderError.networkError(let message) = error,
+                  message.contains("HTTP 401") else {
+                XCTFail("Expected the original HTTP 401 error, got \(error)")
+                return
+            }
+        }
+
+        XCTAssertEqual(StubURLProtocol.refreshRequests.count, 0, "No refresh without a refresh token")
+        XCTAssertEqual(StubURLProtocol.usageRequests.count, 1, "No retry without a refresh token")
     }
 
     private func loadFixture(named: String) throws -> Any {

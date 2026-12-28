@@ -1578,4 +1578,30 @@ extension DetailedUsage {
             || tokenExpiresAt != nil
             || sessionVerifiedAt != nil || globAICookieCapturedAt != nil
     }
+
+    /// Distinguishes a credential that exists but is no longer accepted from a
+    /// missing one. Expired tokens are actionable (sign in again), so they must
+    /// not be collapsed into the generic error state or hidden like a missing
+    /// credential.
+    static func isTokenExpiredError(_ errorMessage: String) -> Bool {
+        let lowercased = errorMessage.lowercased()
+        return lowercased.contains("token expired")
+            || lowercased.contains("token_expired")
+            || lowercased.contains("token is expired")
+            || lowercased.contains("signing in again")
+    }
+
+    /// CLI command that restores credentials for providers reading an external
+    /// login state. `nil` means there is no in-app re-login path for it.
+    /// Only providers whose owning CLI performs the OAuth rotation belong here;
+    /// refreshing a rotating token from this app would invalidate the login of
+    /// the tool that owns it (same reasoning as the Claude refresh prohibition).
+    static func reloginCommand(for identifier: ProviderIdentifier) -> String? {
+        switch identifier {
+        case .codex:
+            return "codex login"
+        default:
+            return nil
+        }
+    }
 }

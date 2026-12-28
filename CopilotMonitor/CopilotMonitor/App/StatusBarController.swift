@@ -3054,6 +3054,7 @@ final class StatusBarController: NSObject {
 
     private enum ErrorMenuStatus {
         case rateLimited
+        case tokenExpired
         case noCredentials
         case noSubscription
         case error
@@ -3062,6 +3063,8 @@ final class StatusBarController: NSObject {
             switch self {
             case .rateLimited:
                 return "Rate limited"
+            case .tokenExpired:
+                return "Token Expired"
             case .noCredentials:
                 return "No Credentials"
             case .noSubscription:
@@ -3073,7 +3076,7 @@ final class StatusBarController: NSObject {
 
         var shouldDeferToBottom: Bool {
             switch self {
-            case .rateLimited, .error:
+            case .rateLimited, .tokenExpired, .error:
                 return false
             case .noCredentials, .noSubscription:
                 return true
@@ -3084,7 +3087,7 @@ final class StatusBarController: NSObject {
             switch self {
             case .noCredentials:
                 return false
-            case .rateLimited, .noSubscription, .error:
+            case .rateLimited, .tokenExpired, .noSubscription, .error:
                 return true
             }
         }
@@ -3093,7 +3096,7 @@ final class StatusBarController: NSObject {
             switch self {
             case .rateLimited, .error:
                 return true
-            case .noCredentials, .noSubscription:
+            case .noCredentials, .tokenExpired, .noSubscription:
                 return false
             }
         }
@@ -3103,6 +3106,12 @@ final class StatusBarController: NSObject {
         let lowercased = errorMessage.lowercased()
         if isRateLimitError(errorMessage) {
             return .rateLimited
+        }
+        // Checked before the generic credential patterns: an expired token also reads
+        // as an authentication failure, but unlike a missing credential it must stay
+        // visible, because the user can fix it by signing in again.
+        if ProviderDisplayPolicy.isTokenExpiredError(errorMessage) {
+            return .tokenExpired
         }
         if lowercased.contains("subscription") {
             return .noSubscription
@@ -3117,7 +3126,7 @@ final class StatusBarController: NSObject {
         switch errorMenuStatus(for: errorMessage) {
         case .rateLimited:
             return true
-        case .noCredentials, .noSubscription, .error:
+        case .tokenExpired, .noCredentials, .noSubscription, .error:
             return false
         }
     }
@@ -3164,6 +3173,28 @@ final class StatusBarController: NSObject {
         return item
     }
 
+    /// Payload for the "Run '<command>'" item shown under a dead credential.
+    struct ProviderReloginRequest {
+        enum FollowUp {
+            /// Reload that provider's credentials and refetch it.
+            case provider(ProviderIdentifier)
+        }
+
+        let command: String
+        let followUp: FollowUp
+    }
+
+    /// Outcome of a provider sign-in process. A plain enum rather than `Result`
+    /// because the failure text is not an `Error`.
+    private enum ReloginRunOutcome {
+        case success(String)
+        case failure(String)
+    }
+
+    /// Process backing an in-flight provider sign-in. Tracked so a second click
+    /// cannot start a competing login flow for the same account.
+    private var reloginProcess: Process?
+
     private func createErrorSubmenu(
         identifier: ProviderIdentifier,
         result: ProviderResult?,
@@ -3178,6 +3209,11 @@ final class StatusBarController: NSObject {
         let errorItem = NSMenuItem()
         errorItem.view = createDisabledLabelView(text: "Error: \(errorMessage)", multiline: true)
         submenu.addItem(errorItem)
+
+        if let command = ProviderDisplayPolicy.reloginCommand(for: identifier) {
+            submenu.addItem(NSMenuItem.separator())
+            submenu.addItem(makeReloginMenuItem(command: command, followUp: .provider(identifier)))
+        }
 
         if let result,
            let details = result.details,
@@ -3677,6 +3713,197 @@ final class StatusBarController: NSObject {
         logger.info("⌨️ [Keyboard] ⌘R Refresh triggered")
         debugLog("⌨️ refreshClicked: ⌘R shortcut activated")
         fetchUsage(forceRefreshProviderIdentifiers: [.globAI])
+    }
+
+    // MARK: - Provider Re-login
+
+    /// Builds the shared "Run '<command>'" item used by the provider error rows.
+    func makeReloginMenuItem(command: String, followUp: ProviderReloginRequest.FollowUp) -> NSMenuItem {
+        let reloginItem = NSMenuItem(
+            title: "Run '\(command)'",
+            action: #selector(providerReloginClicked(_:)),
+            keyEquivalent: ""
+        )
+        reloginItem.target = self
+        reloginItem.representedObject = ProviderReloginRequest(command: command, followUp: followUp)
+        reloginItem.image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: "Re-login")
+        reloginItem.toolTip = "Runs the sign-in flow in the background, then refreshes this data."
+        reloginItem.isEnabled = reloginProcess?.isRunning != true
+        return reloginItem
+    }
+
+    /// Runs the provider's own sign-in command so a stale credential can be
+    /// renewed without leaving the menu. The CLI owns the OAuth rotation; this app
+    /// never refreshes a token it does not own.
+    @objc func providerReloginClicked(_ sender: NSMenuItem) {
+        guard let request = sender.representedObject as? ProviderReloginRequest else {
+            logger.error("Provider re-login item is missing its payload")
+            return
+        }
+
+        guard reloginProcess?.isRunning != true else {
+            debugLog("providerReloginClicked: a sign-in process is already running")
+            return
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        debugLog("[🔵] providerReloginClicked: starting '\(request.command)'")
+        logger.info("Provider re-login started: \(request.command, privacy: .public)")
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runProviderRelogin(request)
+        }
+    }
+
+    private func runProviderRelogin(_ request: ProviderReloginRequest) async {
+        let parts = request.command.split(separator: " ").map(String.init)
+        guard let executableName = parts.first, !executableName.isEmpty else {
+            logger.error("Provider re-login command is empty")
+            return
+        }
+
+        guard let executableURL = await findReloginExecutable(named: executableName) else {
+            debugLog("[🔴] runProviderRelogin: '\(executableName)' not found in PATH or common install locations")
+            presentReloginAlert(
+                title: "'\(executableName)' not found",
+                text: "OpenCode Bar could not locate the '\(executableName)' command. Run '\(request.command)' in a terminal, then press Refresh."
+            )
+            return
+        }
+        debugLog("[🟡] runProviderRelogin: resolved executable at \(executableURL.path)")
+
+        let arguments = Array(parts.dropFirst())
+        let outcome = await runReloginProcess(url: executableURL, arguments: arguments)
+
+        switch outcome {
+        case .success(let output):
+            let lines = output.split(separator: "\n").count
+            debugLog("[🟢] runProviderRelogin: '\(request.command)' finished (\(lines) output lines)")
+            logger.info("Provider re-login finished: \(request.command, privacy: .public)")
+            await applyReloginFollowUp(request.followUp)
+        case .failure(let reason):
+            debugLog("[🔴] runProviderRelogin: '\(request.command)' failed: \(reason)")
+            presentReloginAlert(
+                title: "Sign-in did not finish",
+                text: "'\(request.command)' stopped with \(reason). Run it in a terminal to see the full output."
+            )
+        }
+    }
+
+    /// What to do once a sign-in command succeeded. The provider caches its own
+    /// reads, so the cache must be dropped before the next render.
+    private func applyReloginFollowUp(_ followUp: ProviderReloginRequest.FollowUp) async {
+        switch followUp {
+        case .provider(let identifier):
+            if identifier == .codex {
+                TokenManager.shared.invalidateOpenAICredentialCaches()
+            }
+            fetchUsage(forceRefreshProviderIdentifiers: [identifier])
+        }
+    }
+
+    /// Resolves a CLI the app is about to run. A menu bar process starts with a
+    /// thin PATH, so known install prefixes and finally the login shell PATH are
+    /// tried in order, mirroring the binary discovery used across providers.
+    private func findReloginExecutable(named name: String) async -> URL? {
+        let fileManager = FileManager.default
+        var directories: [String] = []
+
+        if let path = ProcessInfo.processInfo.environment["PATH"] {
+            directories.append(contentsOf: path.split(separator: ":").map(String.init))
+        }
+
+        let home = fileManager.homeDirectoryForCurrentUser.path
+        directories.append(contentsOf: [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/.local/bin",
+            "\(home)/.npm-global/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.bun/bin"
+        ])
+
+        for directory in directories where !directory.isEmpty {
+            let candidate = URL(fileURLWithPath: directory).appendingPathComponent(name)
+            if fileManager.isExecutableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        guard fileManager.isExecutableFile(atPath: shell) else { return nil }
+
+        guard case let .success(output) = await runReloginProcess(
+            url: URL(fileURLWithPath: shell),
+            arguments: ["-lc", "which \(name)"]
+        ) else {
+            return nil
+        }
+
+        let resolved = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolved.isEmpty, fileManager.isExecutableFile(atPath: resolved) else {
+            return nil
+        }
+        return URL(fileURLWithPath: resolved)
+    }
+
+    /// Non-blocking process run: `waitUntilExit()` would freeze the menu bar app
+    /// while the browser sign-in flow is open.
+    private func runReloginProcess(url: URL, arguments: [String]) async -> ReloginRunOutcome {
+        let process = Process()
+        process.executableURL = url
+        process.arguments = arguments
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        reloginProcess = process
+        defer { reloginProcess = nil }
+
+        // Handlers are serialized by the process lifecycle.
+        nonisolated(unsafe) var outputData = Data()
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty {
+                outputData.append(chunk)
+            }
+        }
+
+        return await withCheckedContinuation { (continuation: CheckedContinuation<ReloginRunOutcome, Never>) in
+            process.terminationHandler = { terminated in
+                pipe.fileHandleForReading.readabilityHandler = nil
+                let remaining = pipe.fileHandleForReading.readDataToEndOfFile()
+                if !remaining.isEmpty {
+                    outputData.append(remaining)
+                }
+
+                let output = String(data: outputData, encoding: .utf8) ?? ""
+                guard terminated.terminationStatus == 0 else {
+                    continuation.resume(returning: .failure("exit code \(terminated.terminationStatus)"))
+                    return
+                }
+                continuation.resume(returning: .success(output))
+            }
+
+            do {
+                try process.run()
+            } catch {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                continuation.resume(returning: .failure(error.localizedDescription))
+            }
+        }
+    }
+
+    private func presentReloginAlert(title: String, text: String) {
+        // LSUIElement apps must be activated before a modal dialog can appear.
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     @objc private func openBillingClicked() {

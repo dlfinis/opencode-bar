@@ -1548,6 +1548,24 @@ final class TokenManager: @unchecked Sendable {
         }
     }
 
+    /// Drops cached OpenAI/Codex credential reads so a fresh `codex login` is picked
+    /// up immediately instead of waiting for the cache window to expire.
+    func invalidateOpenAICredentialCaches() {
+        queue.sync {
+            cachedCodexAuth = nil
+            codexCacheTimestamp = nil
+            cachedCodexLBAccounts = nil
+            codexLBCacheTimestamp = nil
+            cachedOpenCodeMultiAuthAccounts = nil
+            openCodeMultiAuthAccountsCacheTimestamp = nil
+            cachedOpenCodeAnthropicCodexAccounts = nil
+            openCodeAnthropicCodexAccountsCacheTimestamp = nil
+            cachedAuth = nil
+            cacheTimestamp = nil
+        }
+        logger.info("Invalidated OpenAI/Codex credential caches")
+    }
+
     // MARK: - codex-lb SQLite Account Discovery
 
     private enum CodexLBError: LocalizedError {
@@ -2904,7 +2922,7 @@ final class TokenManager: @unchecked Sendable {
         var errorDescription: String? {
             switch self {
             case .unsupportedSource:
-                return "OpenAI token refresh is only supported for OpenCode Multi Auth accounts"
+                return "OpenAI token refresh is only supported for OpenCode Multi Auth and native Codex auth accounts"
             case .missingRefreshToken:
                 return "OpenAI refresh token is missing"
             case .invalidTokenURL:
@@ -2922,7 +2940,7 @@ final class TokenManager: @unchecked Sendable {
     }
 
     func canRefreshOpenAIMultiAuthAccount(_ account: OpenAIAuthAccount) -> Bool {
-        account.source == .openCodeMultiAuth
+        (account.source == .openCodeMultiAuth || account.source == .codexAuth)
             && normalizedNonEmpty(account.refreshToken) != nil
             && account.credentialType == .oauthBearer
     }
@@ -2942,8 +2960,13 @@ final class TokenManager: @unchecked Sendable {
         return components.percentEncodedQuery?.data(using: .utf8) ?? Data()
     }
 
-    func refreshOpenAIMultiAuthAccount(_ account: OpenAIAuthAccount) async throws -> OpenAIAuthAccount {
-        guard account.source == .openCodeMultiAuth else {
+    func refreshOpenAIMultiAuthAccount(
+        _ account: OpenAIAuthAccount,
+        session: URLSession = .shared
+    ) async throws -> OpenAIAuthAccount {
+        // The refresh endpoint and client_id are shared by OpenCode Multi Auth and the
+        // native Codex CLI OAuth flow, so both sources go through this single core.
+        guard account.source == .openCodeMultiAuth || account.source == .codexAuth else {
             throw OpenAITokenRefreshError.unsupportedSource
         }
         guard let refreshToken = normalizedNonEmpty(account.refreshToken) else {
@@ -2953,7 +2976,8 @@ final class TokenManager: @unchecked Sendable {
             throw OpenAITokenRefreshError.invalidTokenURL
         }
 
-        logger.info("Refreshing OpenAI multi-auth token for Codex usage")
+        let sourceDescription = account.source == .codexAuth ? "native Codex auth" : "OpenCode multi-auth"
+        logger.info("Refreshing OpenAI token (\(sourceDescription)) for Codex usage")
 
         var request = URLRequest(url: tokenURL)
         request.httpMethod = "POST"
@@ -2964,12 +2988,12 @@ final class TokenManager: @unchecked Sendable {
             URLQueryItem(name: "client_id", value: "app_EMoamEEZ73f0CkXaXp7hrann")
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw OpenAITokenRefreshError.invalidResponse
         }
         guard httpResponse.statusCode == 200 else {
-            logger.warning("OpenAI multi-auth token refresh failed with status \(httpResponse.statusCode)")
+            logger.warning("OpenAI token refresh (\(sourceDescription)) failed with status \(httpResponse.statusCode)")
             throw OpenAITokenRefreshError.httpStatus(httpResponse.statusCode)
         }
 
@@ -2997,12 +3021,32 @@ final class TokenManager: @unchecked Sendable {
             idToken: normalizedNonEmpty(refreshResponse.idToken) ?? account.idToken
         )
 
-        try persistOpenAIMultiAuthRefresh(original: account, refreshed: refreshedAccount)
-        logger.info("OpenAI multi-auth token refresh succeeded for Codex usage")
+        // The refresh token has already rotated server-side, so a persist failure must
+        // not discard the refreshed account: the in-memory token still works until it
+        // expires, and throwing would kill the whole Codex quota row.
+        do {
+            try persistOpenAIMultiAuthRefresh(original: account, refreshed: refreshedAccount)
+            logger.info("OpenAI token refresh (\(sourceDescription)) succeeded and was persisted")
+        } catch {
+            logger.error(
+                """
+                OpenAI token refresh (\(sourceDescription)) succeeded but persisting the rotated tokens failed: \(error.localizedDescription). The Codex CLI may need re-login ('codex login') because the refresh token rotated server-side; continuing with the refreshed token in memory only.
+                """
+            )
+        }
         return refreshedAccount
     }
 
-    private func persistOpenAIMultiAuthRefresh(original: OpenAIAuthAccount, refreshed: OpenAIAuthAccount) throws {
+    /// Internal (not private) so @testable unit coverage can exercise the write-back
+    /// for both storage schemas without going through the network refresh call.
+    func persistOpenAIMultiAuthRefresh(original: OpenAIAuthAccount, refreshed: OpenAIAuthAccount) throws {
+        // Dispatch on the account source: native Codex auth.json uses a different
+        // snake_case schema than the multi-auth plugin storage.
+        if original.source == .codexAuth {
+            try persistCodexNativeAuthRefresh(original: original, refreshed: refreshed)
+            return
+        }
+
         let storageURL = URL(fileURLWithPath: original.authSource)
         try queue.sync {
             let fileManager = FileManager.default
@@ -3037,6 +3081,95 @@ final class TokenManager: @unchecked Sendable {
 
             cachedOpenCodeMultiAuthAccounts = nil
             openCodeMultiAuthAccountsCacheTimestamp = nil
+        }
+    }
+
+    /// Matches the Codex CLI `last_refresh` format: ISO8601 UTC with 6-digit
+    /// fractional seconds, e.g. `2026-12-18T16:16:10.518760Z`.
+    private static let codexNativeLastRefreshFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        if let utc = TimeZone(identifier: "UTC") {
+            formatter.timeZone = utc
+        }
+        return formatter
+    }()
+
+    /// Native Codex CLI auth.json write-back (~/.codex/auth.json).
+    ///
+    /// Updates only `tokens.access_token`, `tokens.refresh_token`, `tokens.id_token`
+    /// and top-level `last_refresh`; every other key (OPENAI_API_KEY, auth_mode,
+    /// tokens.account_id, tokens.login_owner_id, tokens.oauth_provenance, unknown
+    /// future keys) is preserved verbatim. The write is atomic and the original file
+    /// permissions (0600) are re-applied because `.atomic` writes do not inherit them.
+    private func persistCodexNativeAuthRefresh(original: OpenAIAuthAccount, refreshed: OpenAIAuthAccount) throws {
+        let storageURL = URL(fileURLWithPath: original.authSource)
+        try queue.sync {
+            let fileManager = FileManager.default
+            guard fileManager.fileExists(atPath: storageURL.path),
+                  fileManager.isReadableFile(atPath: storageURL.path) else {
+                throw OpenAITokenRefreshError.storageUpdateFailed
+            }
+
+            // Capture the permissions BEFORE any mutation; `.atomic` creates the
+            // replacement file with default permissions and would silently loosen
+            // auth.json's 0600. If permissions cannot be read, abort without writing
+            // so the credential file is never left with unknown permissions.
+            let originalPermissions: NSNumber
+            do {
+                let attributes = try fileManager.attributesOfItem(atPath: storageURL.path)
+                guard let permissions = attributes[.posixPermissions] as? NSNumber else {
+                    logger.error("Codex auth file at \(storageURL.path, privacy: .public) has no posixPermissions attribute; refusing to write refreshed tokens")
+                    throw OpenAITokenRefreshError.storageUpdateFailed
+                }
+                originalPermissions = permissions
+            } catch let error as OpenAITokenRefreshError {
+                throw error
+            } catch {
+                logger.error("Could not read attributes of Codex auth file at \(storageURL.path, privacy: .public): \(error.localizedDescription); refusing to write refreshed tokens")
+                throw OpenAITokenRefreshError.storageUpdateFailed
+            }
+
+            let data = try Data(contentsOf: storageURL)
+            guard var root = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+                throw OpenAITokenRefreshError.storageUpdateFailed
+            }
+            guard var tokens = root["tokens"] as? [String: Any] else {
+                throw OpenAITokenRefreshError.storageUpdateFailed
+            }
+
+            tokens["access_token"] = refreshed.accessToken
+            // The refresh core falls back to the original token when the response
+            // carries no new one, so writing it here is a no-op in that case.
+            if let refreshToken = normalizedNonEmpty(refreshed.refreshToken) {
+                tokens["refresh_token"] = refreshToken
+            }
+            if let idToken = normalizedNonEmpty(refreshed.idToken) {
+                tokens["id_token"] = idToken
+            }
+            root["tokens"] = tokens
+            // Match the Codex CLI format, e.g. 2026-12-18T16:16:10.518760Z (UTC, fractional seconds).
+            root["last_refresh"] = Self.codexNativeLastRefreshFormatter.string(from: Date())
+
+            let output = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted])
+            try output.write(to: storageURL, options: .atomic)
+
+            // Drop the stale cached CodexAuth read before the throwing permission
+            // restore below, so a restore failure still leaves fresh caches behind.
+            // Note: invalidateOpenAICredentialCaches() cannot be called here because
+            // it enters the same serial queue.
+            cachedCodexAuth = nil
+            codexCacheTimestamp = nil
+
+            do {
+                try fileManager.setAttributes([.posixPermissions: originalPermissions], ofItemAtPath: storageURL.path)
+            } catch {
+                // Deliberately thrown (not silent): the refresh core treats a persist
+                // failure as accepted — it logs and keeps the refreshed token in memory.
+                logger.error("Codex auth file at \(storageURL.path, privacy: .public) was updated but its original permissions could not be restored: \(error.localizedDescription). The credential file may have incorrect permissions; verify it is 0600.")
+                throw OpenAITokenRefreshError.storageUpdateFailed
+            }
         }
     }
 
