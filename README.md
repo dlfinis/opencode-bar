@@ -128,6 +128,14 @@ documented authentication or network error exit code if that request fails.
 - **Launch at Login**: Start automatically with macOS
 - **Parallel Fetching**: All providers update simultaneously for speed
 - **Auto Updates**: Seamless background updates via Sparkle framework
+- **Quick Quota HUD**: A global shortcut floats a compact panel with the remaining quota of every enabled provider, no window and no click on the menu bar icon
+  - Default shortcut is Option-Command-Q, changeable from **Quick Quota → Global Shortcut**
+  - Registered through Carbon, so it works without granting Accessibility permission
+  - Escape, clicking another app, or pressing the shortcut again closes it; **R** refreshes
+  - Reads the cached menu data, so opening the HUD never triggers extra API calls
+
+### Mistral Credentials
+Mistral is resolved in this order: OpenCode credentials (`auth.json` or the v2 credential store), then the macOS Keychain entry written by the Mistral Vibe login (`ai.mistral.vibe` / `MISTRAL_API_KEY`), then `opencode.json` (`provider.mistral.options.apiKey`), then `MISTRAL_API_KEY`. The v2 credential store only records the login method for `mistral-vibe` and carries no secret, so the Keychain step is what makes a Vibe-login account visible. Budget, subscription and identity requests run concurrently and the last good result is reused for 60 seconds.
 
 ## Development
 
