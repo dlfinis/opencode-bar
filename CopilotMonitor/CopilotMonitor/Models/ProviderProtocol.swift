@@ -33,6 +33,7 @@ enum ProviderIdentifier: String, CaseIterable {
     case deepSeek = "deepseek"
     case mistral = "mistral"
     case globAI = "glob_ai"
+    case vercel
 
     /// Providers compiled into this build. Glob.AI is a work-specific
     /// integration backed by a local bridge, so it is only present when the
@@ -94,6 +95,8 @@ enum ProviderIdentifier: String, CaseIterable {
             return "Mistral"
         case .globAI:
             return "Glob.AI"
+        case .vercel:
+            return "Vercel AI Gateway"
         }
     }
 
@@ -145,6 +148,8 @@ enum ProviderIdentifier: String, CaseIterable {
             return "Mistral"
         case .globAI:
             return "Glob.AI"
+        case .vercel:
+            return "Vercel"
         }
     }
 
@@ -196,6 +201,8 @@ enum ProviderIdentifier: String, CaseIterable {
             return "wind"
         case .globAI:
             return "g.square.fill"
+        case .vercel:
+            return "triangle"
         }
     }
 }

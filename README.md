@@ -42,6 +42,7 @@ Download the latest `.dmg` file from the [**Releases**](https://github.com/opggi
 |----------|------|-------------|
 | **OpenRouter** | Pay-as-you-go | Credits balance, daily/weekly/monthly cost |
 | **OpenCode Zen** | Pay-as-you-go | Daily history (30 days), model breakdown |
+| **Vercel AI Gateway** | Pay-as-you-go | Token Pass monthly usage, team balance, lifetime spend |
 | **GitHub Copilot Add-on** | Pay-as-you-go | Usage-based billing after exceeding quota |
 | **Claude** | Quota-based | 5h/7d usage windows, Sonnet/Opus breakdown |
 | **Codex** | Quota-based | Primary/Secondary quotas, plan type |
@@ -391,8 +392,6 @@ A provider row states why its numbers are not available instead of showing a bar
 |-------|---------|----------|
 | `No Credentials` | The provider has no usable local credential. | Sign in through the provider's own tool. |
 | `Token Expired` | A credential exists but the service rejects it. | The submenu offers `Run 'codex login'`, which runs the provider CLI sign-in and refetches. |
-| `Sign-in required` | Alibaba Token Plan usage stopped updating because the Bailian console session died. | The submenu offers `Run 'bl auth login'`. |
-| `Stale` | The last official sample is older than three missed polls (45 minutes). The percentage shown is historical. | Refresh; if it stays stale, re-authenticate. |
 | `Error` | Network or parsing failure. | See the provider submenu for the reported reason. |
 
 Signing in always belongs to the owning CLI. OpenCode Bar never refreshes a token it

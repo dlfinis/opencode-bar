@@ -188,6 +188,21 @@ struct DetailedUsage {
     /// instead of a rounded percentage.
     let mistralAPIBudgetLimit: Double?
 
+    // Vercel AI Gateway fields
+    /// Token Pass monthly grant usage (USD). `remaining` may be nil when the
+    /// service cannot report it right now; `granted` may be absent on plans
+    /// without a monthly grant.
+    let vercelTokenPassGranted: Double?
+    let vercelTokenPassRemaining: Double?
+    let vercelTokenPassReset: Date?
+    /// Lifetime spend reported by the credits endpoint (USD). Not part of the
+    /// current-period pay-as-you-go total.
+    let vercelLifetimeSpend: Double?
+    /// Optional 5h Token Pass window (basic plan). Nil on Token Pass Plus.
+    let vercelWindowLimit: Double?
+    let vercelWindowUsed: Double?
+    let vercelWindowReset: Date?
+
     /// Currency symbol for `balanceCurrency` (e.g. "USD" -> "$", "CNY" -> "¥").
     /// Falls back to the raw code with a trailing space for unknown currencies.
     var balanceCurrencySymbol: String {
@@ -382,7 +397,14 @@ struct DetailedUsage {
         sessionVerifiedAt: Date? = nil,
         globAICookieCapturedAt: Date? = nil,
         mistralPrimaryBudgetLabel: String? = nil,
-        mistralAPIBudgetLimit: Double? = nil
+        mistralAPIBudgetLimit: Double? = nil,
+        vercelTokenPassGranted: Double? = nil,
+        vercelTokenPassRemaining: Double? = nil,
+        vercelTokenPassReset: Date? = nil,
+        vercelLifetimeSpend: Double? = nil,
+        vercelWindowLimit: Double? = nil,
+        vercelWindowUsed: Double? = nil,
+        vercelWindowReset: Date? = nil
     ) {
         self.dailyUsage = dailyUsage
         self.weeklyUsage = weeklyUsage
@@ -478,6 +500,13 @@ struct DetailedUsage {
         self.globAICookieCapturedAt = globAICookieCapturedAt
         self.mistralPrimaryBudgetLabel = mistralPrimaryBudgetLabel
         self.mistralAPIBudgetLimit = mistralAPIBudgetLimit
+        self.vercelTokenPassGranted = vercelTokenPassGranted
+        self.vercelTokenPassRemaining = vercelTokenPassRemaining
+        self.vercelTokenPassReset = vercelTokenPassReset
+        self.vercelLifetimeSpend = vercelLifetimeSpend
+        self.vercelWindowLimit = vercelWindowLimit
+        self.vercelWindowUsed = vercelWindowUsed
+        self.vercelWindowReset = vercelWindowReset
     }
 }
 
@@ -492,6 +521,8 @@ extension DetailedUsage: Codable {
         case sparkUsage, sparkReset, sparkSecondaryUsage, sparkSecondaryReset, sparkWindowLabel
         case sparkPrimaryWindowLabel, sparkPrimaryWindowHours, sparkSecondaryWindowLabel, sparkSecondaryWindowHours
         case creditsBalance, planType, balanceCurrency, balanceGranted, balanceToppedUp, mistralPrimaryBudgetLabel, mistralAPIBudgetLimit
+        case vercelTokenPassGranted, vercelTokenPassRemaining, vercelTokenPassReset, vercelLifetimeSpend
+        case vercelWindowLimit, vercelWindowUsed, vercelWindowReset
         case chutesMonthlyValueCapUSD, chutesMonthlyValueUsedUSD, chutesMonthlyValueUsedPercent
         case openCodeGoMonthlyUsage, openCodeGoMonthlyReset, openCodeGoModelCount
         case extraUsageEnabled
@@ -555,6 +586,13 @@ extension DetailedUsage: Codable {
         balanceToppedUp = try container.decodeIfPresent(Double.self, forKey: .balanceToppedUp)
         mistralPrimaryBudgetLabel = try container.decodeIfPresent(String.self, forKey: .mistralPrimaryBudgetLabel)
         mistralAPIBudgetLimit = try container.decodeIfPresent(Double.self, forKey: .mistralAPIBudgetLimit)
+        vercelTokenPassGranted = try container.decodeIfPresent(Double.self, forKey: .vercelTokenPassGranted)
+        vercelTokenPassRemaining = try container.decodeIfPresent(Double.self, forKey: .vercelTokenPassRemaining)
+        vercelTokenPassReset = try container.decodeIfPresent(Date.self, forKey: .vercelTokenPassReset)
+        vercelLifetimeSpend = try container.decodeIfPresent(Double.self, forKey: .vercelLifetimeSpend)
+        vercelWindowLimit = try container.decodeIfPresent(Double.self, forKey: .vercelWindowLimit)
+        vercelWindowUsed = try container.decodeIfPresent(Double.self, forKey: .vercelWindowUsed)
+        vercelWindowReset = try container.decodeIfPresent(Date.self, forKey: .vercelWindowReset)
         chutesMonthlyValueCapUSD = try container.decodeIfPresent(Double.self, forKey: .chutesMonthlyValueCapUSD)
         chutesMonthlyValueUsedUSD = try container.decodeIfPresent(Double.self, forKey: .chutesMonthlyValueUsedUSD)
         chutesMonthlyValueUsedPercent = try container.decodeIfPresent(Double.self, forKey: .chutesMonthlyValueUsedPercent)
@@ -653,6 +691,13 @@ extension DetailedUsage: Codable {
         try container.encodeIfPresent(balanceToppedUp, forKey: .balanceToppedUp)
         try container.encodeIfPresent(mistralPrimaryBudgetLabel, forKey: .mistralPrimaryBudgetLabel)
         try container.encodeIfPresent(mistralAPIBudgetLimit, forKey: .mistralAPIBudgetLimit)
+        try container.encodeIfPresent(vercelTokenPassGranted, forKey: .vercelTokenPassGranted)
+        try container.encodeIfPresent(vercelTokenPassRemaining, forKey: .vercelTokenPassRemaining)
+        try container.encodeIfPresent(vercelTokenPassReset, forKey: .vercelTokenPassReset)
+        try container.encodeIfPresent(vercelLifetimeSpend, forKey: .vercelLifetimeSpend)
+        try container.encodeIfPresent(vercelWindowLimit, forKey: .vercelWindowLimit)
+        try container.encodeIfPresent(vercelWindowUsed, forKey: .vercelWindowUsed)
+        try container.encodeIfPresent(vercelWindowReset, forKey: .vercelWindowReset)
         try container.encodeIfPresent(chutesMonthlyValueCapUSD, forKey: .chutesMonthlyValueCapUSD)
         try container.encodeIfPresent(chutesMonthlyValueUsedUSD, forKey: .chutesMonthlyValueUsedUSD)
         try container.encodeIfPresent(chutesMonthlyValueUsedPercent, forKey: .chutesMonthlyValueUsedPercent)
@@ -1537,47 +1582,6 @@ enum ProviderDisplayPolicy {
             || lowercased.contains("http 429")
             || lowercased.contains("too many requests")
     }
-}
-
-extension DetailedUsage {
-    var hasAnyValue: Bool {
-        return dailyUsage != nil || weeklyUsage != nil || monthlyUsage != nil
-            || totalCredits != nil || remainingCredits != nil
-            || limit != nil || limitRemaining != nil || resetPeriod != nil
-            || fiveHourUsage != nil || fiveHourReset != nil
-            || sevenDayUsage != nil || sevenDayReset != nil
-            || sonnetUsage != nil || sonnetReset != nil
-            || opusUsage != nil || opusReset != nil
-            || fableUsage != nil || fableReset != nil
-            || modelBreakdown != nil || modelResetTimes != nil
-            || secondaryUsage != nil || secondaryReset != nil || primaryReset != nil
-            || sparkUsage != nil || sparkReset != nil || sparkSecondaryUsage != nil || sparkSecondaryReset != nil || sparkWindowLabel != nil
-            || creditsBalance != nil || planType != nil
-            || mistralAPIBudgetLimit != nil || mistralPrimaryBudgetLabel != nil
-            || weeklyUsagePercent != nil || weeklyUsageReset != nil || weeklyUsageUsed != nil || weeklyUsageTotal != nil
-            || chutesMonthlyValueCapUSD != nil || chutesMonthlyValueUsedUSD != nil || chutesMonthlyValueUsedPercent != nil
-            || openCodeGoMonthlyUsage != nil || openCodeGoMonthlyReset != nil || openCodeGoModelCount != nil
-            || extraUsageEnabled != nil
-            || extraUsageMonthlyLimitUSD != nil || extraUsageUsedUSD != nil || extraUsageUtilizationPercent != nil
-            || sessions != nil || messages != nil || avgCostPerDay != nil
-            || email != nil
-            || dailyHistory != nil || monthlyCost != nil
-            || creditsRemaining != nil || creditsTotal != nil
-            || authSource != nil || authUsageSummary != nil || authErrorMessage != nil || geminiAccounts != nil
-            || tokenUsagePercent != nil || tokenUsageReset != nil
-            || tokenUsageUsed != nil || tokenUsageTotal != nil
-            || mcpUsagePercent != nil || mcpUsageReset != nil
-            || mcpUsageUsed != nil || mcpUsageTotal != nil
-            || modelUsageTokens != nil || modelUsageCalls != nil
-            || toolNetworkSearchCount != nil || toolWebReadCount != nil || toolZreadCount != nil
-            || cursorAutoUsage != nil || cursorAutoReset != nil
-            || cursorApiUsage != nil || cursorApiReset != nil
-            || copilotOverageCost != nil || copilotOverageRequests != nil
-            || copilotUsedRequests != nil || copilotLimitRequests != nil
-            || copilotQuotaResetDateUTC != nil
-            || tokenExpiresAt != nil
-            || sessionVerifiedAt != nil || globAICookieCapturedAt != nil
-    }
 
     /// Distinguishes a credential that exists but is no longer accepted from a
     /// missing one. Expired tokens are actionable (sign in again), so they must
@@ -1603,5 +1607,49 @@ extension DetailedUsage {
         default:
             return nil
         }
+    }
+}
+
+extension DetailedUsage {
+    var hasAnyValue: Bool {
+        return dailyUsage != nil || weeklyUsage != nil || monthlyUsage != nil
+            || totalCredits != nil || remainingCredits != nil
+            || limit != nil || limitRemaining != nil || resetPeriod != nil
+            || fiveHourUsage != nil || fiveHourReset != nil
+            || sevenDayUsage != nil || sevenDayReset != nil
+            || sonnetUsage != nil || sonnetReset != nil
+            || opusUsage != nil || opusReset != nil
+            || fableUsage != nil || fableReset != nil
+            || modelBreakdown != nil || modelResetTimes != nil
+            || secondaryUsage != nil || secondaryReset != nil || primaryReset != nil
+            || sparkUsage != nil || sparkReset != nil || sparkSecondaryUsage != nil || sparkSecondaryReset != nil || sparkWindowLabel != nil
+            || creditsBalance != nil || planType != nil
+            || mistralAPIBudgetLimit != nil || mistralPrimaryBudgetLabel != nil
+            || vercelTokenPassGranted != nil || vercelTokenPassRemaining != nil || vercelTokenPassReset != nil
+            || vercelLifetimeSpend != nil
+            || vercelWindowLimit != nil || vercelWindowUsed != nil || vercelWindowReset != nil
+            || weeklyUsagePercent != nil || weeklyUsageReset != nil || weeklyUsageUsed != nil || weeklyUsageTotal != nil
+            || chutesMonthlyValueCapUSD != nil || chutesMonthlyValueUsedUSD != nil || chutesMonthlyValueUsedPercent != nil
+            || openCodeGoMonthlyUsage != nil || openCodeGoMonthlyReset != nil || openCodeGoModelCount != nil
+            || extraUsageEnabled != nil
+            || extraUsageMonthlyLimitUSD != nil || extraUsageUsedUSD != nil || extraUsageUtilizationPercent != nil
+            || sessions != nil || messages != nil || avgCostPerDay != nil
+            || email != nil
+            || dailyHistory != nil || monthlyCost != nil
+            || creditsRemaining != nil || creditsTotal != nil
+            || authSource != nil || authUsageSummary != nil || authErrorMessage != nil || geminiAccounts != nil
+            || tokenUsagePercent != nil || tokenUsageReset != nil
+            || tokenUsageUsed != nil || tokenUsageTotal != nil
+            || mcpUsagePercent != nil || mcpUsageReset != nil
+            || mcpUsageUsed != nil || mcpUsageTotal != nil
+            || modelUsageTokens != nil || modelUsageCalls != nil
+            || toolNetworkSearchCount != nil || toolWebReadCount != nil || toolZreadCount != nil
+            || cursorAutoUsage != nil || cursorAutoReset != nil
+            || cursorApiUsage != nil || cursorApiReset != nil
+            || copilotOverageCost != nil || copilotOverageRequests != nil
+            || copilotUsedRequests != nil || copilotLimitRequests != nil
+            || copilotQuotaResetDateUTC != nil
+            || tokenExpiresAt != nil
+            || sessionVerifiedAt != nil || globAICookieCapturedAt != nil
     }
 }

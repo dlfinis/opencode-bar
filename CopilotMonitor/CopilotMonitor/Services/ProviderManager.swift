@@ -47,7 +47,8 @@ actor ProviderManager {
             TavilySearchProvider(),
             BraveSearchProvider(),
             DeepSeekProvider(),
-            MistralProvider()
+            MistralProvider(),
+            VercelProvider()
         ]
         #if GLOBAI_ENABLED
         providers.append(GlobAIProvider())

@@ -176,6 +176,8 @@ final class MultiProviderStatusBarIconView: NSView {
             iconName = "wind"
         case .globAI:
             iconName = "g.square.fill"
+        case .vercel:
+            iconName = "triangle"
         }
 
         let icon: NSImage

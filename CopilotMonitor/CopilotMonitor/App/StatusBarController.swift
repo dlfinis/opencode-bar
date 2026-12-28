@@ -989,10 +989,6 @@ final class StatusBarController: NSObject {
            debugLog("🔵 fetchMultiProviderData: started")
            logger.info("🔵 [StatusBarController] fetchMultiProviderData() started")
 
-           let alibabaUsageRefreshTask = Task {
-               await AlibabaTokenPlanUsageRefresher.shared.refreshIfNeeded()
-           }
-            
            let enabledProviders = await ProviderManager.shared.getAllProviders().filter { provider in
                 isProviderEnabled(provider.identifier)
            }
@@ -1002,7 +998,6 @@ final class StatusBarController: NSObject {
            guard !enabledProviders.isEmpty else {
                logger.info("🟡 [StatusBarController] fetchMultiProviderData: No enabled providers, skipping")
                debugLog("🟡 fetchMultiProviderData: No enabled providers, returning")
-               await alibabaUsageRefreshTask.value
                updateMultiProviderMenu()
                return
            }
@@ -1021,7 +1016,6 @@ final class StatusBarController: NSObject {
                  enabledProviderIdentifiers: enabledProviderIdentifiers,
                  forceRefreshProviderIdentifiers: forceRefreshProviderIdentifiers
              )
-            await alibabaUsageRefreshTask.value
             debugLog("🟢 fetchMultiProviderData: fetchAll returned \(fetchResult.results.count) results, \(fetchResult.errors.count) errors")
            logger.info("🟢 [StatusBarController] fetchMultiProviderData: fetchAll() returned \(fetchResult.results.count) results, \(fetchResult.errors.count) errors")
 
@@ -1281,7 +1275,7 @@ final class StatusBarController: NSObject {
             add(details?.fiveHourUsage, priority: .hourly)
         case .tavilySearch, .braveSearch:
             add(details?.mcpUsagePercent, priority: .monthly)
-        case .antigravity, .openRouter, .openCode, .openCodeZen, .deepSeek, .mistral:
+        case .antigravity, .openRouter, .openCode, .openCodeZen, .deepSeek, .mistral, .vercel:
             break
         }
 
@@ -1581,7 +1575,9 @@ final class StatusBarController: NSObject {
     private func formatProviderForStatusBar(identifier: ProviderIdentifier, result: ProviderResult) -> String {
         switch result.usage {
         case .payAsYouGo(_, let cost, _):
-            let costText = formatCostForStatusBar(cost ?? 0)
+            // Balance-style providers leave `cost` nil and expose the remaining
+            // balance from details instead, mirroring the pay-as-you-go row title.
+            let costText = formatCostForStatusBar(cost ?? result.details?.creditsBalance ?? 0)
             return costText
         case .quotaBased:
             let maxPercent = preferredUsedPercentForStatusBar(identifier: identifier, result: result) ?? result.usage.usagePercentage
@@ -1871,7 +1867,7 @@ final class StatusBarController: NSObject {
 
          var hasPayAsYouGo = false
 
-            let payAsYouGoOrder: [ProviderIdentifier] = [.openRouter, .globAI, .openCodeZen, .deepSeek]
+            let payAsYouGoOrder: [ProviderIdentifier] = [.openRouter, .globAI, .openCodeZen, .deepSeek, .vercel]
             for identifier in payAsYouGoOrder {
                 guard isProviderEnabled(identifier) else { continue }
 
@@ -2052,29 +2048,6 @@ final class StatusBarController: NSObject {
          insertIndex += 1
 
           var hasQuota = false
-           let alibabaCalibration = AlibabaQuotaCalibration.shared
-           if alibabaCalibration.hasSamples || alibabaCalibration.hasConfiguredQuota {
-               hasQuota = true
-               let alibabaIcon = NSImage(
-                   systemSymbolName: "cloud.fill",
-                   accessibilityDescription: "Alibaba Token Plan usage"
-               )
-               let quotaItem: NSMenuItem
-               if let sample = alibabaCalibration.latestSample {
-                   quotaItem = createNativeQuotaMenuItem(
-                       name: "Alibaba Token Plan",
-                       usedPercent: sample.percentUsed,
-                       icon: alibabaIcon
-                   )
-               } else {
-                   quotaItem = NSMenuItem(title: "Alibaba Token Plan", action: nil, keyEquivalent: "")
-                   quotaItem.image = alibabaIcon
-               }
-               quotaItem.tag = 999
-               quotaItem.submenu = createAlibabaQuotaSubmenu()
-              menu.insertItem(quotaItem, at: insertIndex)
-              insertIndex += 1
-          }
          var deferredUnavailableItems: [NSMenuItem] = []
          var deferredUnavailableProviders: [ProviderIdentifier] = []
 
@@ -3451,6 +3424,8 @@ final class StatusBarController: NSObject {
             image = NSImage(systemSymbolName: identifier.iconName, accessibilityDescription: identifier.displayName)
         case .globAI:
             image = NSImage(systemSymbolName: identifier.iconName, accessibilityDescription: identifier.displayName)
+        case .vercel:
+            image = NSImage(systemSymbolName: identifier.iconName, accessibilityDescription: identifier.displayName)
         }
 
          // Keep provider icon sizing consistent.
@@ -3522,53 +3497,6 @@ final class StatusBarController: NSObject {
                 shouldPrompt = false
             }
         }
-    }
-
-    // MARK: - Alibaba Token Plan Settings
-
-    @objc func openAlibabaTokenPlanPage(_ sender: NSMenuItem) {
-        if let url = URL(string: "https://modelstudio.console.alibabacloud.com/ap-southeast-1/subscription/token-plan") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    @objc func alibabaQuotaTierSelected(_ sender: NSMenuItem) {
-        guard let value = sender.representedObject as? Int else { return }
-        AlibabaQuotaCalibration.shared.monthlyQuota = value
-        menu.cancelTracking()
-        updateMultiProviderMenu()
-    }
-
-    @objc func alibabaQuotaCustomSelected(_ sender: NSMenuItem) {
-        let calibration = AlibabaQuotaCalibration.shared
-
-        let alert = NSAlert()
-        alert.messageText = "Custom Monthly Quota"
-        alert.informativeText = "Enter your plan's monthly Credits (e.g. 45000):"
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancel")
-
-        let inputField = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
-        inputField.placeholderString = "Monthly Credits"
-        inputField.stringValue = "\(calibration.monthlyQuota)"
-        alert.accessoryView = inputField
-
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        let normalized = inputField.stringValue.replacingOccurrences(of: ",", with: "")
-        guard let value = Int(normalized), value > 0 else {
-            let errorAlert = NSAlert()
-            errorAlert.messageText = "Invalid Quota"
-            errorAlert.informativeText = "Enter a positive whole number."
-            errorAlert.addButton(withTitle: "OK")
-            errorAlert.runModal()
-            return
-        }
-
-        calibration.monthlyQuota = value
-        menu.cancelTracking()
-        updateMultiProviderMenu()
     }
 
      // MARK: - Custom Menu Item Views
@@ -4881,7 +4809,7 @@ extension StatusBarController {
                         details: DetailedUsage(weeklyUsagePercent: 1.0)
                     )
                 ]
-            ),
+            )
         ]
         
         // Clear any loading states

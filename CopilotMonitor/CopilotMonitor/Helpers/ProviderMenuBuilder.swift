@@ -221,6 +221,122 @@ extension StatusBarController {
                 submenu.addItem(item)
             }
 
+        case .vercel:
+            var hasTokenPassRows = false
+
+            if let granted = details.vercelTokenPassGranted,
+               let remaining = details.vercelTokenPassRemaining,
+               granted > 0 {
+                let used = max(granted - remaining, 0)
+                let usagePercent = min(max((used / granted) * 100.0, 0), 999)
+                createUsageWindowRow(
+                    label: "Token Pass (Monthly)",
+                    usagePercent: usagePercent,
+                    resetDate: details.vercelTokenPassReset,
+                    isMonthly: true
+                ).forEach { submenu.addItem($0) }
+
+                let usedItem = NSMenuItem()
+                usedItem.view = createDisabledLabelView(
+                    text: String(format: "Used: $%.2f / $%.2f", used, granted),
+                    icon: NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "Token Pass Used")
+                )
+                submenu.addItem(usedItem)
+
+                let remainingItem = NSMenuItem()
+                remainingItem.view = createDisabledLabelView(
+                    text: String(format: "Remaining: $%.2f", remaining),
+                    icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Token Pass Remaining")
+                )
+                submenu.addItem(remainingItem)
+                hasTokenPassRows = true
+            } else {
+                // Without both grant and remaining, omit the monthly usage math
+                // and still show whatever the API reported.
+                if let granted = details.vercelTokenPassGranted {
+                    let item = NSMenuItem()
+                    item.view = createDisabledLabelView(
+                        text: String(format: "Token Pass granted: $%.2f", granted),
+                        icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Token Pass Granted")
+                    )
+                    submenu.addItem(item)
+                    hasTokenPassRows = true
+                }
+                if let remaining = details.vercelTokenPassRemaining {
+                    let item = NSMenuItem()
+                    item.view = createDisabledLabelView(
+                        text: String(format: "Token Pass remaining: $%.2f", remaining),
+                        icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Token Pass Remaining")
+                    )
+                    submenu.addItem(item)
+                    hasTokenPassRows = true
+                }
+                if let resetDate = details.vercelTokenPassReset {
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "yyyy-MM-dd HH:mm zzz"
+                    formatter.timeZone = TimeZone.current
+                    let item = NSMenuItem()
+                    item.view = createDisabledLabelView(
+                        text: "Token Pass resets: \(formatter.string(from: resetDate))",
+                        icon: NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: "Token Pass Reset")
+                    )
+                    submenu.addItem(item)
+                    hasTokenPassRows = true
+                }
+            }
+
+            if let limit = details.vercelWindowLimit,
+               let used = details.vercelWindowUsed,
+               limit > 0 {
+                let usagePercent = min(max((used / limit) * 100.0, 0), 999)
+                if hasTokenPassRows {
+                    submenu.addItem(NSMenuItem.separator())
+                }
+                createUsageWindowRow(
+                    label: "5h",
+                    usagePercent: usagePercent,
+                    resetDate: details.vercelWindowReset,
+                    windowHours: 5
+                ).forEach { submenu.addItem($0) }
+
+                let usedItem = NSMenuItem()
+                usedItem.view = createDisabledLabelView(
+                    text: String(format: "Used: $%.2f / $%.2f", used, limit),
+                    icon: NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "5h Window Used")
+                )
+                submenu.addItem(usedItem)
+
+                let remainingItem = NSMenuItem()
+                remainingItem.view = createDisabledLabelView(
+                    text: String(format: "Remaining: $%.2f", max(limit - used, 0)),
+                    icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "5h Window Remaining")
+                )
+                submenu.addItem(remainingItem)
+                hasTokenPassRows = true
+            }
+
+            if hasTokenPassRows {
+                submenu.addItem(NSMenuItem.separator())
+            }
+
+            if let balance = details.creditsBalance {
+                let item = NSMenuItem()
+                item.view = createDisabledLabelView(
+                    text: String(format: "Team balance: $%.2f", balance),
+                    icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Team Balance")
+                )
+                submenu.addItem(item)
+            }
+
+            if let lifetime = details.vercelLifetimeSpend {
+                let item = NSMenuItem()
+                item.view = createDisabledLabelView(
+                    text: String(format: "Lifetime spend: $%.2f", lifetime),
+                    icon: NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "Lifetime Spend")
+                )
+                submenu.addItem(item)
+            }
+
         case .globAI:
             return createGlobAIDetailSubmenu(
                 usedUSD: details.monthlyCost,
@@ -1238,150 +1354,6 @@ extension StatusBarController {
     static func deepSeekMainRowBalances(_ balanceInfos: [ProviderBalanceInfo]) -> [ProviderBalanceInfo] {
         let funded = balanceInfos.filter { $0.totalBalance > 0 }
         return funded.isEmpty ? balanceInfos : funded
-    }
-
-    // MARK: - Alibaba Token Plan Submenu
-
-    /// Whole-number Credits with grouping separators (e.g. "44,055"). Uses a
-    /// fixed en_US locale so grouping is a comma regardless of system locale
-    /// (UI text is English per the repo convention).
-    static func alibabaQuotaCredits(_ value: Double) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 0
-        formatter.locale = Locale(identifier: "en_US")
-        return formatter.string(from: NSNumber(value: value)) ?? "\(Int(value))"
-    }
-
-    func createAlibabaQuotaSubmenu() -> NSMenu {
-        let submenu = NSMenu()
-        let calibration = AlibabaQuotaCalibration.shared
-        let quota = calibration.monthlyQuota
-        let projection = calibration.currentProjection()
-
-        let cycleHeader = NSMenuItem()
-        cycleHeader.view = createHeaderView(title: "Current Cycle")
-        submenu.addItem(cycleHeader)
-
-        let quotaHeader = NSMenuItem()
-        quotaHeader.view = createDisabledLabelView(
-            text: "Monthly quota: \(Self.alibabaQuotaCredits(Double(quota))) Cr",
-            font: MenuDesignToken.Typography.boldFont
-        )
-        submenu.addItem(quotaHeader)
-
-        if let sample = calibration.latestSample {
-            let usageItem = NSMenuItem()
-            usageItem.view = createUsageSummaryView(
-                label: "All models",
-                usagePercent: sample.percentUsed,
-                valueColor: usageColorForSummary(usagePercent: sample.percentUsed, paceInfo: nil)
-            )
-            submenu.addItem(usageItem)
-
-            if let resetAt = sample.resetAt {
-                let formatter = DateFormatter()
-                formatter.dateFormat = "yyyy-MM-dd HH:mm zzz"
-                formatter.timeZone = TimeZone.current
-                let resetItem = NSMenuItem()
-                resetItem.view = createDisabledLabelView(text: "Resets: \(formatter.string(from: resetAt))")
-                submenu.addItem(resetItem)
-            }
-
-            let checkedFormatter = DateFormatter()
-            checkedFormatter.dateFormat = "yyyy-MM-dd HH:mm zzz"
-            checkedFormatter.timeZone = TimeZone.current
-            let checkedItem = NSMenuItem()
-            checkedItem.view = createDisabledLabelView(
-                text: "Last checked: \(checkedFormatter.string(from: sample.date))"
-            )
-            submenu.addItem(checkedItem)
-        }
-
-        if let projection {
-            let estimateHeader = NSMenuItem()
-            estimateHeader.view = createHeaderView(title: "Estimated Credits")
-            submenu.addItem(estimateHeader)
-
-            let used = NSMenuItem()
-            used.view = createDisabledLabelView(
-                text: "\(Self.alibabaQuotaCredits(projection.usedCredits)) Cr used  ·  \(Self.alibabaQuotaCredits(projection.remainingCredits)) Cr left"
-            )
-            submenu.addItem(used)
-
-            let estimateHint = NSMenuItem()
-            estimateHint.view = createDisabledLabelView(
-                text: "Estimated total across all models from the selected quota."
-            )
-            submenu.addItem(estimateHint)
-
-            if let perDay = projection.creditsPerDay,
-               let perHour = projection.creditsPerHour {
-                let pace = NSMenuItem()
-                pace.view = createDisabledLabelView(
-                    text: "Pace: ~\(Self.alibabaQuotaCredits(perDay)) Cr/day (~\(Self.alibabaQuotaCredits(perHour))/h)"
-                )
-                submenu.addItem(pace)
-            }
-            if let days = projection.daysToExhaust {
-                let exhaust = NSMenuItem()
-                exhaust.view = createDisabledLabelView(
-                    text: "Est. exhaust: ~\(String(format: "%.1f", days)) days at this pace",
-                    font: MenuDesignToken.Typography.boldFont
-                )
-                submenu.addItem(exhaust)
-            }
-            if projection.creditsPerDay == nil, projection.sampleCount < 2 {
-                let hint = NSMenuItem()
-                hint.view = createDisabledLabelView(text: "Pace estimates update as new usage samples arrive.")
-                submenu.addItem(hint)
-            }
-        } else {
-            let hint = NSMenuItem()
-            hint.view = createDisabledLabelView(
-                text: "Sign in with Bailian CLI and refresh to load official usage."
-            )
-            submenu.addItem(hint)
-        }
-
-        submenu.addItem(NSMenuItem.separator())
-
-        let openItem = NSMenuItem(
-            title: "Open Token Plan Page",
-            action: #selector(openAlibabaTokenPlanPage(_:)),
-            keyEquivalent: ""
-        )
-        openItem.target = self
-        submenu.addItem(openItem)
-
-        let quotaSubmenu = NSMenu(title: "Monthly Quota")
-        for tier in AlibabaQuotaTier.allCases {
-            let item = NSMenuItem(
-                title: tier.label,
-                action: #selector(alibabaQuotaTierSelected(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = tier.rawValue
-            if quota == tier.rawValue {
-                item.state = .on
-            }
-            quotaSubmenu.addItem(item)
-        }
-        let customQuotaItem = NSMenuItem(
-            title: "Set custom…",
-            action: #selector(alibabaQuotaCustomSelected(_:)),
-            keyEquivalent: ""
-        )
-        customQuotaItem.target = self
-        quotaSubmenu.addItem(customQuotaItem)
-
-        let quotaItem = NSMenuItem(title: "Monthly Quota", action: nil, keyEquivalent: "")
-        quotaItem.representedObject = "alibabaMonthlyQuota"
-        quotaItem.submenu = quotaSubmenu
-        submenu.addItem(quotaItem)
-
-        return submenu
     }
 
     private static func deepSeekCurrencySortOrder(_ currency: String) -> Int {

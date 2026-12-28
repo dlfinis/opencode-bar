@@ -36,6 +36,7 @@
 		A454D8C42F30548900E355E3 /* ZaiCodingPlanProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A454D8C32F30548900E355E3 /* ZaiCodingPlanProvider.swift */; };
 		DE5E1B4A2C3D4E5F6A7B8C9DF /* DeepSeekProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5E1B4A2C3D4E5F6A7B8C9DE /* DeepSeekProvider.swift */; };
 		MISTRALAPP11111111111111 /* MistralProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = MISTRALFILE222222222222 /* MistralProvider.swift */; };
+		VERCELAPP11111111111111 /* VercelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = VERCELFILE2222222222222 /* VercelProvider.swift */; };
 		OKC1BXS2DHP0JC5IFS7HKWYC /* GlobalHotKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = MIQ6ECYH3TB2CGICN9H3CBPK /* GlobalHotKeyManager.swift */; };
 		I6AC8OMMYBBE3RRBZNKA4992 /* QuotaHUDPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = HWN1B6FXBEAMQ1SZ8UD325R5 /* QuotaHUDPanel.swift */; };
 		XMEJJMQUT2W88X3TENWIJ48M /* QuotaHUDTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DIRHHA967BF2S0TTMQY4WH56 /* QuotaHUDTests.swift */; };
@@ -73,6 +74,7 @@
 		CLIZAI11111111111111111 /* ZaiCodingPlanProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A454D8C32F30548900E355E3 /* ZaiCodingPlanProvider.swift */; };
 		CLIDEEPSEEK11111111111 /* DeepSeekProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5E1B4A2C3D4E5F6A7B8C9DE /* DeepSeekProvider.swift */; };
 		CLIMISTRAL11111111111111 /* MistralProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = MISTRALFILE222222222222 /* MistralProvider.swift */; };
+		VERCELCLI11111111111111 /* VercelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = VERCELFILE2222222222222 /* VercelProvider.swift */; };
 		NANOGPTCLI11111111111111 /* NanoGptProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = NANOGPTFILE222222222222 /* NanoGptProvider.swift */; };
 		CLIOPENCZEN1111111111111 /* OpenCodeZenProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = OZ2222222222222222222222 /* OpenCodeZenProvider.swift */; };
 		CLIOPENROUTER111111111 /* OpenRouterProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = OR2222222222222222222222 /* OpenRouterProvider.swift */; };
@@ -99,6 +101,7 @@
 		CLIFMTTESTBF1111111111 /* CLIFormatterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLIFMTTESTFR1111111111 /* CLIFormatterTests.swift */; };
 		DEEPSKIPTESTBF1111111 /* DeepSeekProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEEPSKIPTESTFR1111111 /* DeepSeekProviderTests.swift */; };
 		MISTRALTSTBF11111111111 /* MistralProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = MISTRALTSTFR11111111111 /* MistralProviderTests.swift */; };
+		VERCELTSTBF1111111111111 /* VercelProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = VERCELTSTFR1111111111111 /* VercelProviderTests.swift */; };
 		TOKENTESTBF1111111111111 /* TokenManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TOKENTESTFR1111111111111 /* TokenManagerTests.swift */; };
 		CODEXTESTBF111111111111 /* CodexProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CODEXTESTFR111111111111 /* CodexProviderTests.swift */; };
 		OCAUTHTESTBF11111111111 /* OpenCodeAuthDecodingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = OCAUTHTESTFR11111111111 /* OpenCodeAuthDecodingTests.swift */; };
@@ -188,6 +191,7 @@
 		A454D8C32F30548900E355E3 /* ZaiCodingPlanProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZaiCodingPlanProvider.swift; sourceTree = "<group>"; };
 		DE5E1B4A2C3D4E5F6A7B8C9DE /* DeepSeekProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekProvider.swift; sourceTree = "<group>"; };
 		MISTRALFILE222222222222 /* MistralProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MistralProvider.swift; sourceTree = "<group>"; };
+		VERCELFILE2222222222222 /* VercelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VercelProvider.swift; sourceTree = "<group>"; };
 		MIQ6ECYH3TB2CGICN9H3CBPK /* GlobalHotKeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalHotKeyManager.swift; sourceTree = "<group>"; };
 		HWN1B6FXBEAMQ1SZ8UD325R5 /* QuotaHUDPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaHUDPanel.swift; sourceTree = "<group>"; };
 		DIRHHA967BF2S0TTMQY4WH56 /* QuotaHUDTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaHUDTests.swift; sourceTree = "<group>"; };
@@ -253,6 +257,7 @@
 		CLIFMTTESTFR1111111111 /* CLIFormatterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIFormatterTests.swift; sourceTree = "<group>"; };
 		DEEPSKIPTESTFR1111111 /* DeepSeekProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekProviderTests.swift; sourceTree = "<group>"; };
 		MISTRALTSTFR11111111111 /* MistralProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MistralProviderTests.swift; sourceTree = "<group>"; };
+		VERCELTSTFR1111111111111 /* VercelProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VercelProviderTests.swift; sourceTree = "<group>"; };
 		TOKENTESTFR1111111111111 /* TokenManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenManagerTests.swift; sourceTree = "<group>"; };
 		CODEXTESTFR111111111111 /* CodexProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexProviderTests.swift; sourceTree = "<group>"; };
 		OCAUTHTESTFR11111111111 /* OpenCodeAuthDecodingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenCodeAuthDecodingTests.swift; sourceTree = "<group>"; };
@@ -312,6 +317,7 @@
 				A454D8C32F30548900E355E3 /* ZaiCodingPlanProvider.swift */,
 				DE5E1B4A2C3D4E5F6A7B8C9DE /* DeepSeekProvider.swift */,
 				MISTRALFILE222222222222 /* MistralProvider.swift */,
+				VERCELFILE2222222222222 /* VercelProvider.swift */,
 				NANOGPTFILE222222222222 /* NanoGptProvider.swift */,
 				4DDC1B4DE6B5118CE4AE8F82 /* ClaudeProvider.swift */,
 				76783C44AA2329AE3FA7E981 /* CodexProvider.swift */,
@@ -493,6 +499,7 @@
 				CLIFMTTESTFR1111111111 /* CLIFormatterTests.swift */,
 				DEEPSKIPTESTFR1111111 /* DeepSeekProviderTests.swift */,
 				MISTRALTSTFR11111111111 /* MistralProviderTests.swift */,
+				VERCELTSTFR1111111111111 /* VercelProviderTests.swift */,
 				DIRHHA967BF2S0TTMQY4WH56 /* QuotaHUDTests.swift */,
 				MINIMAXTESTFR11111111111 /* MiniMaxProviderTests.swift */,
 				OCGOTESTFR11111111111 /* OpenCodeGoProviderTests.swift */,
@@ -679,6 +686,7 @@
 			CLIZAI11111111111111111 /* ZaiCodingPlanProvider.swift in Sources */,
 			CLIDEEPSEEK11111111111 /* DeepSeekProvider.swift in Sources */,
 			CLIMISTRAL11111111111111 /* MistralProvider.swift in Sources */,
+			VERCELCLI11111111111111 /* VercelProvider.swift in Sources */,
 			NANOGPTCLI11111111111111 /* NanoGptProvider.swift in Sources */,
 			283349022F313176004DADE1 /* ChutesProvider.swift in Sources */,
 			CLITAVILY111111111111111 /* TavilySearchProvider.swift in Sources */,
@@ -701,6 +709,7 @@
 			A454D8C42F30548900E355E3 /* ZaiCodingPlanProvider.swift in Sources */,
 			DE5E1B4A2C3D4E5F6A7B8C9DF /* DeepSeekProvider.swift in Sources */,
 			MISTRALAPP11111111111111 /* MistralProvider.swift in Sources */,
+			VERCELAPP11111111111111 /* VercelProvider.swift in Sources */,
 			NANOGPTAPP11111111111111 /* NanoGptProvider.swift in Sources */,
 			BCDE4599B74AF7A799CE1D /* StatusBarIconView.swift in Sources */,
 				ME1111111111111111111111 /* MenuEnums.swift in Sources */,
@@ -763,6 +772,7 @@
 			CLIFMTTESTBF1111111111 /* CLIFormatterTests.swift in Sources */,
 			DEEPSKIPTESTBF1111111 /* DeepSeekProviderTests.swift in Sources */,
 			MISTRALTSTBF11111111111 /* MistralProviderTests.swift in Sources */,
+			VERCELTSTBF1111111111111 /* VercelProviderTests.swift in Sources */,
 			MINIMAXTESTBF11111111111 /* MiniMaxProviderTests.swift in Sources */,
 			OCGOTESTBF11111111111 /* OpenCodeGoProviderTests.swift in Sources */,
 			GROKTESTBF11111111111 /* GrokProviderTests.swift in Sources */,

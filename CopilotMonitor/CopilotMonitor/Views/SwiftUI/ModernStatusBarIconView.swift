@@ -154,6 +154,7 @@ struct SwiftUIProviderAlertView: View {
         case .tavilySearch, .braveSearch, .minimaxCodingPlan, .deepSeek: return nil
         case .mistral: return "wind"
         case .globAI: return "g.square.fill"
+        case .vercel: return "triangle"
         }
     }
 }

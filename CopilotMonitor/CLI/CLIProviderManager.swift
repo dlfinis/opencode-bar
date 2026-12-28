@@ -19,7 +19,8 @@ actor CLIProviderManager {
         .chutes, .copilot,
         .synthetic,
         .deepSeek,
-        .mistral
+        .mistral,
+        .vercel
     ]
     
     // MARK: - Initialization
@@ -45,6 +46,7 @@ actor CLIProviderManager {
         let syntheticProvider = SyntheticProvider()
         let deepSeekProvider = DeepSeekProvider()
         let mistralProvider = MistralProvider()
+        let vercelProvider = VercelProvider()
 
         // 1 CLI-specific provider (uses browser cookies instead of WebView)
         let copilotCLIProvider = CopilotCLIProvider()
@@ -68,7 +70,8 @@ actor CLIProviderManager {
             copilotCLIProvider,
             syntheticProvider,
             deepSeekProvider,
-            mistralProvider
+            mistralProvider,
+            vercelProvider
         ]
 
         let providerCount = providers.count

@@ -190,6 +190,7 @@ struct ProviderSubscriptionPresets {
     static let deepSeek: [SubscriptionPreset] = []
     static let mistral: [SubscriptionPreset] = []
     static let globAI: [SubscriptionPreset] = []
+    static let vercel: [SubscriptionPreset] = []
 
     static func presets(for provider: ProviderIdentifier) -> [SubscriptionPreset] {
         switch provider {
@@ -239,6 +240,8 @@ struct ProviderSubscriptionPresets {
             return mistral
         case .globAI:
             return globAI
+        case .vercel:
+            return vercel
         }
     }
 }
