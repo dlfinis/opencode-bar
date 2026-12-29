@@ -351,7 +351,7 @@ final class VercelProviderTests: XCTestCase {
         XCTAssertTrue(texts.contains("Shared monthly allowance for featured models."), "\(texts)")
         XCTAssertTrue(texts.contains("Pace: collecting samples"), "\(texts)")
         XCTAssertTrue(texts.contains("AI Gateway Credits: $5.00"), "\(texts)")
-        XCTAssertTrue(texts.contains("Pay-as-you-go fallback when the allowance runs out."), "\(texts)")
+        XCTAssertTrue(texts.contains("Non-Pass usage; Token Pass-scoped keys cannot fall back."), "\(texts)")
         XCTAssertTrue(texts.contains("Lifetime spend: $0.35"), "\(texts)")
         XCTAssertFalse(texts.contains("Team balance: $5.00"), "\(texts)")
     }
@@ -611,6 +611,35 @@ final class VercelProviderTests: XCTestCase {
         XCTAssertTrue(texts.contains("Pace: $1.00/day"), "\(texts)")
         XCTAssertTrue(texts.contains("Predict: ~$13.00 of $20.00 (65%)"), "\(texts)")
         XCTAssertTrue(texts.contains("Runs out: ~19.0 days"), "\(texts)")
+
+        // Exactly one burn-rate row: the explicit USD/day Pace replaces the
+        // generic percentage Speed row from createUsageWindowRow.
+        XCTAssertEqual(texts.filter { $0.hasPrefix("Pace:") }.count, 1, "\(texts)")
+        XCTAssertFalse(texts.contains { $0.hasPrefix("Speed:") }, "\(texts)")
+        XCTAssertTrue(texts.contains { $0.hasPrefix("Resets: ") }, "\(texts)")
+
+        // Where the generic bar + reset rows render, then the explicit
+        // Token Pass details, pace/predict rows, hint last, then the credits pool.
+        let expectedOrder = [
+            "Token Pass (Monthly Allowance)",
+            "Used: $1.00 / $20.00",
+            "Remaining: $19.00",
+            "Pace: $1.00/day",
+            "Predict: ~$13.00 of $20.00 (65%)",
+            "Runs out: ~19.0 days",
+            "Shared monthly allowance for featured models.",
+            "AI Gateway Credits: $5.00",
+            "Non-Pass usage; Token Pass-scoped keys cannot fall back.",
+            "Lifetime spend: $0.35"
+        ]
+        let indices = expectedOrder.compactMap { texts.firstIndex(of: $0) }
+        XCTAssertEqual(indices.count, expectedOrder.count, "Missing expected row in \(texts)")
+        XCTAssertEqual(indices, indices.sorted(), "Rows out of order in \(texts)")
+
+        if let resetIndex = texts.firstIndex(where: { $0.hasPrefix("Resets: ") }),
+           let usedIndex = texts.firstIndex(of: "Used: $1.00 / $20.00") {
+            XCTAssertLessThan(resetIndex, usedIndex, "Reset row stays with the usage bar row")
+        }
     }
 
     // MARK: - Credential store

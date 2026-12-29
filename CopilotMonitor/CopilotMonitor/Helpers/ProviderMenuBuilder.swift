@@ -230,19 +230,15 @@ extension StatusBarController {
                granted > 0 {
                 let used = max(granted - remaining, 0)
                 let usagePercent = min(max((used / granted) * 100.0, 0), 999)
+                // Vercel renders its own USD/day Pace row below, so suppress the
+                // generic percentage Speed row to avoid two burn rates.
                 createUsageWindowRow(
                     label: "Token Pass (Monthly Allowance)",
                     usagePercent: usagePercent,
                     resetDate: details.vercelTokenPassReset,
-                    isMonthly: true
+                    isMonthly: true,
+                    includePaceRow: false
                 ).forEach { submenu.addItem($0) }
-
-                let allowanceHint = NSMenuItem()
-                allowanceHint.view = createDisabledLabelView(
-                    text: "Shared monthly allowance for featured models.",
-                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Token Pass Allowance")
-                )
-                submenu.addItem(allowanceHint)
 
                 let usedItem = NSMenuItem()
                 usedItem.view = createDisabledLabelView(
@@ -265,8 +261,12 @@ extension StatusBarController {
                         resetsAt: resetAt
                     ) {
                         let paceItem = NSMenuItem()
-                        paceItem.view = createVercelPaceView(pace: pace, granted: granted)
+                        paceItem.view = createDisabledLabelView(text: Self.vercelPaceText(pace))
                         submenu.addItem(paceItem)
+
+                        let predictItem = NSMenuItem()
+                        predictItem.view = createVercelPredictView(pace: pace, granted: granted)
+                        submenu.addItem(predictItem)
 
                         if let days = pace.daysToExhaustion, days > 0 {
                             let runsOutItem = NSMenuItem()
@@ -282,6 +282,13 @@ extension StatusBarController {
                         submenu.addItem(collectingItem)
                     }
                 }
+
+                let allowanceHint = NSMenuItem()
+                allowanceHint.view = createDisabledLabelView(
+                    text: "Shared monthly allowance for featured models.",
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Token Pass Allowance")
+                )
+                submenu.addItem(allowanceHint)
                 hasTokenPassRows = true
             } else {
                 // Without both grant and remaining, omit the monthly usage math
@@ -361,12 +368,13 @@ extension StatusBarController {
                 submenu.addItem(item)
 
                 // Separate pool from the Token Pass allowance above: these
-                // prepaid credits cover non-featured models and are the fallback
-                // once the pass runs out.
+                // prepaid credits cover non-Pass usage. Only standard keys fall
+                // back to them when the pass runs out; a Token Pass-scoped key
+                // is rejected instead of billing this pool.
                 let creditsHint = NSMenuItem()
                 creditsHint.view = createDisabledLabelView(
-                    text: "Pay-as-you-go fallback when the allowance runs out.",
-                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "AI Gateway Credits Fallback")
+                    text: "Non-Pass usage; Token Pass-scoped keys cannot fall back.",
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "AI Gateway Credits Usage")
                 )
                 submenu.addItem(creditsHint)
             }
@@ -1983,35 +1991,19 @@ extension StatusBarController {
         String(format: "Runs out: ~%.1f days", days)
     }
 
-    /// One-row burn-rate summary: "Pace: $X.XX/day" on the left and the
-    /// projected share of the grant on the right. The predict value uses the
-    /// warning color only when the projection exceeds the grant (slightlyFast
-    /// up to 130%, tooFast above), matching the other providers' pace rows.
-    private func createVercelPaceView(pace: VercelTokenPassPace, granted: Double) -> NSView {
+    /// Standalone projection row: "Predict: ~$Y.YY of $GRANT (Z%)". The value
+    /// uses the warning color only when the projection exceeds the grant
+    /// (slightlyFast up to 130%, tooFast above), matching the other providers'
+    /// pace rows; the "Predict: " label stays secondary.
+    private func createVercelPredictView(pace: VercelTokenPassPace, granted: Double) -> NSView {
         let menuWidth: CGFloat = MenuDesignToken.Dimension.menuWidth
         let itemHeight: CGFloat = MenuDesignToken.Dimension.itemHeight
         let leadingOffset: CGFloat = MenuDesignToken.Spacing.leadingOffset
         let trailingMargin: CGFloat = MenuDesignToken.Spacing.trailingMargin
-        let minimumGap: CGFloat = MenuDesignToken.Spacing.submenuIndent
         let fontSize: CGFloat = MenuDesignToken.Dimension.fontSize
 
         let view = NSView(frame: NSRect(x: 0, y: 0, width: menuWidth, height: itemHeight))
 
-        let leftTextField = NSTextField(labelWithString: Self.vercelPaceText(pace))
-        leftTextField.font = NSFont.systemFont(ofSize: fontSize)
-        leftTextField.textColor = .secondaryLabelColor
-        leftTextField.lineBreakMode = .byTruncatingTail
-        leftTextField.maximumNumberOfLines = 1
-        leftTextField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        leftTextField.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(leftTextField)
-
-        let rightTextField = NSTextField(labelWithString: "")
-        let rightAttributedString = NSMutableAttributedString()
-        rightAttributedString.append(NSAttributedString(
-            string: "Predict: ",
-            attributes: [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.secondaryLabelColor]
-        ))
         let predictValueColor: NSColor
         if pace.predictedPercentOfGrant > 130 {
             predictValueColor = PaceStatus.tooFast.color
@@ -2020,29 +2012,28 @@ extension StatusBarController {
         } else {
             predictValueColor = .secondaryLabelColor
         }
-        rightAttributedString.append(NSAttributedString(
+
+        let label = NSTextField(labelWithString: "")
+        let attributed = NSMutableAttributedString()
+        attributed.append(NSAttributedString(
+            string: "Predict: ",
+            attributes: [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.secondaryLabelColor]
+        ))
+        attributed.append(NSAttributedString(
             string: Self.vercelPredictText(pace, granted: granted),
             attributes: [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: predictValueColor]
         ))
-        rightTextField.attributedStringValue = rightAttributedString
-        rightTextField.isBezeled = false
-        rightTextField.isEditable = false
-        rightTextField.isSelectable = false
-        rightTextField.drawsBackground = false
-        rightTextField.alignment = .right
-        rightTextField.lineBreakMode = .byTruncatingTail
-        rightTextField.maximumNumberOfLines = 1
-        rightTextField.setContentCompressionResistancePriority(.required, for: .horizontal)
-        rightTextField.setContentHuggingPriority(.required, for: .horizontal)
-        rightTextField.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(rightTextField)
+        label.attributedStringValue = attributed
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
 
         NSLayoutConstraint.activate([
-            leftTextField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: leadingOffset),
-            leftTextField.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            rightTextField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -trailingMargin),
-            rightTextField.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            leftTextField.trailingAnchor.constraint(lessThanOrEqualTo: rightTextField.leadingAnchor, constant: -minimumGap)
+            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: leadingOffset),
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -trailingMargin)
         ])
 
         return view
@@ -2150,13 +2141,15 @@ extension StatusBarController {
 
     /// Creates unified usage window display with optional pace indicator and reset time.
     /// Returns array of NSMenuItems: [usage row, pace row (optional), reset row (optional)]
+    /// Set `includePaceRow` to false when the caller renders its own explicit pace row.
     func createUsageWindowRow(
         label: String,
         usagePercent: Double,
         resetDate: Date? = nil,
         windowHours: Int? = nil,
         isMonthly: Bool = false,
-        percentText: String? = nil
+        percentText: String? = nil,
+        includePaceRow: Bool = true
     ) -> [NSMenuItem] {
         var items: [NSMenuItem] = []
 
@@ -2193,9 +2186,11 @@ extension StatusBarController {
             return items
         }
 
-        let paceItem = NSMenuItem()
-        paceItem.view = createPaceView(paceInfo: paceInfo)
-        items.append(paceItem)
+        if includePaceRow {
+            let paceItem = NSMenuItem()
+            paceItem.view = createPaceView(paceInfo: paceInfo)
+            items.append(paceItem)
+        }
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm zzz"

@@ -42,7 +42,7 @@ Download the latest `.dmg` file from the [**Releases**](https://github.com/opggi
 |----------|------|-------------|
 | **OpenRouter** | Pay-as-you-go | Credits balance, daily/weekly/monthly cost |
 | **OpenCode Zen** | Pay-as-you-go | Daily history (30 days), model breakdown |
-| **Vercel AI Gateway** | Pay-as-you-go | Token Pass monthly allowance for featured models (used %, remaining, reset), locally derived burn-rate pace/predict from credit samples, separate AI Gateway credits as pay-as-you-go fallback, lifetime spend |
+| **Vercel AI Gateway** | Pay-as-you-go | Token Pass monthly allowance for featured models (used %, remaining, reset), locally derived burn-rate pace/predict from credit samples, separate AI Gateway credits for non-Pass usage (fallback only for standard keys), lifetime spend |
 | **GitHub Copilot Add-on** | Pay-as-you-go | Usage-based billing after exceeding quota |
 | **Claude** | Quota-based | 5h/7d usage windows, Sonnet/Opus breakdown |
 | **Codex** | Quota-based | Primary/Secondary quotas, plan type |
