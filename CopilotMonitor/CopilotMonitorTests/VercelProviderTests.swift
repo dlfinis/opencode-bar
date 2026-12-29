@@ -254,9 +254,370 @@ final class VercelProviderTests: XCTestCase {
         }
     }
 
+    // MARK: - Headline metric
+
+    @MainActor
+    func testHeadlinePrefersTokenPassRemainingOverGatewayCredits() throws {
+        let credits = try VercelProvider.parseCredits(Data(liveJSON.utf8))
+        let result = VercelProvider.makeResult(from: credits, authSource: "/tmp/opencode.db")
+        let details = try XCTUnwrap(result.details)
+
+        let headline = StatusBarController.payAsYouGoHeadlineBalance(
+            identifier: .vercel,
+            cost: nil,
+            details: details
+        )
+        XCTAssertEqual(headline, 19.648900726, accuracy: 0.000000001)
+        XCTAssertEqual(String(format: "$%.2f", headline), "$19.65")
+    }
+
+    @MainActor
+    func testHeadlineFallsBackToGatewayCreditsWhenTokenPassIsNull() throws {
+        let json = #"{"balance":"5","token_pass":null,"total_used":"0.35"}"#
+        let credits = try VercelProvider.parseCredits(Data(json.utf8))
+        let result = VercelProvider.makeResult(from: credits, authSource: "/tmp/opencode.db")
+        let details = try XCTUnwrap(result.details)
+
+        let headline = StatusBarController.payAsYouGoHeadlineBalance(
+            identifier: .vercel,
+            cost: nil,
+            details: details
+        )
+        XCTAssertEqual(headline, 5.0)
+        XCTAssertEqual(String(format: "$%.2f", headline), "$5.00")
+    }
+
+    @MainActor
+    func testHeadlineFallsBackToGatewayCreditsWhenRemainingIsNil() throws {
+        let json = """
+        {"balance":"5","token_pass":{"granted":"20","remaining":null,"resets_at":"2027-01-28T08:00:00.000Z","window":null},"total_used":"0.35"}
+        """
+        let credits = try VercelProvider.parseCredits(Data(json.utf8))
+        let result = VercelProvider.makeResult(from: credits, authSource: "/tmp/opencode.db")
+        let details = try XCTUnwrap(result.details)
+
+        let headline = StatusBarController.payAsYouGoHeadlineBalance(
+            identifier: .vercel,
+            cost: nil,
+            details: details
+        )
+        XCTAssertEqual(headline, 5.0)
+        XCTAssertEqual(String(format: "$%.2f", headline), "$5.00")
+    }
+
+    @MainActor
+    func testHeadlineKeepsReportedCostAndOtherBalanceProviders() {
+        XCTAssertEqual(
+            StatusBarController.payAsYouGoHeadlineBalance(
+                identifier: .vercel,
+                cost: 2.5,
+                details: DetailedUsage(creditsBalance: 5.0, vercelTokenPassRemaining: 19.65)
+            ),
+            2.5,
+            "An explicit pay-as-you-go cost still wins over balance details"
+        )
+        XCTAssertEqual(
+            StatusBarController.payAsYouGoHeadlineBalance(
+                identifier: .deepSeek,
+                cost: nil,
+                details: DetailedUsage(creditsBalance: 103.49)
+            ),
+            103.49,
+            accuracy: 0.0001,
+            "Non-Vercel balance providers keep using their reported balance"
+        )
+        XCTAssertEqual(
+            StatusBarController.payAsYouGoHeadlineBalance(identifier: .vercel, cost: nil, details: nil),
+            0
+        )
+    }
+
+    // MARK: - Detail menu
+
+    @MainActor
+    func testVercelMenuLabelsSeparateTokenPassFromGatewayCredits() throws {
+        let (calibration, defaults, suiteName) = makeCalibration()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let credits = try VercelProvider.parseCredits(Data(liveJSON.utf8))
+        let result = VercelProvider.makeResult(from: credits, authSource: "/tmp/opencode.db")
+        let details = try XCTUnwrap(result.details)
+        let submenu = StatusBarController(startBackgroundServices: false)
+            .createDetailSubmenu(details, identifier: .vercel, vercelCalibration: calibration)
+        let texts = submenu.items.flatMap { item in
+            [item.title] + (item.view?.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? [])
+        }
+
+        XCTAssertTrue(texts.contains("Token Pass (Monthly Allowance)"), "\(texts)")
+        XCTAssertTrue(texts.contains("Shared monthly allowance for featured models."), "\(texts)")
+        XCTAssertTrue(texts.contains("Pace: collecting samples"), "\(texts)")
+        XCTAssertTrue(texts.contains("AI Gateway Credits: $5.00"), "\(texts)")
+        XCTAssertTrue(texts.contains("Pay-as-you-go fallback when the allowance runs out."), "\(texts)")
+        XCTAssertTrue(texts.contains("Lifetime spend: $0.35"), "\(texts)")
+        XCTAssertFalse(texts.contains("Team balance: $5.00"), "\(texts)")
+    }
+
+    // MARK: - Token Pass sampling and pacing
+
+    private func makeCalibration() -> (calibration: VercelTokenPassCalibration, defaults: UserDefaults, suiteName: String) {
+        let suiteName = "VercelTokenPassCalibrationTests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            fatalError("Unable to create a test defaults suite")
+        }
+        return (VercelTokenPassCalibration(defaults: defaults), defaults, suiteName)
+    }
+
+    func testRecordAppendsChangedReadingAndThrottlesIdenticalHeartbeat() {
+        let (calibration, defaults, suiteName) = makeCalibration()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let periodEnd = Date(timeIntervalSince1970: 2_000_000_000)
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+
+        calibration.record(VercelTokenPassSample(date: t0, remaining: 19, granted: 20, resetsAt: periodEnd))
+        // Identical reading inside the spacing window is dropped.
+        calibration.record(VercelTokenPassSample(date: t0.addingTimeInterval(5 * 60), remaining: 19, granted: 20, resetsAt: periodEnd))
+        XCTAssertEqual(calibration.recordedSamples().count, 1)
+
+        // Changed remaining is recorded immediately.
+        calibration.record(VercelTokenPassSample(date: t0.addingTimeInterval(6 * 60), remaining: 18.5, granted: 20, resetsAt: periodEnd))
+        XCTAssertEqual(calibration.recordedSamples().count, 2)
+
+        // Identical reading after the spacing window is kept as a heartbeat.
+        calibration.record(VercelTokenPassSample(
+            date: t0.addingTimeInterval(6 * 60 + VercelTokenPassCalibration.minimumRecordSpacing),
+            remaining: 18.5,
+            granted: 20,
+            resetsAt: periodEnd
+        ))
+        XCTAssertEqual(calibration.recordedSamples().count, 3)
+        XCTAssertEqual(calibration.recordedSamples().map(\.remaining), [19, 18.5, 18.5])
+    }
+
+    func testRecordDiscardsSamplesWhenBillingPeriodChanges() {
+        let (calibration, defaults, suiteName) = makeCalibration()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+        let oldPeriodEnd = Date(timeIntervalSince1970: 2_000_000_000)
+        let newPeriodEnd = oldPeriodEnd.addingTimeInterval(30 * 86_400)
+
+        calibration.record(VercelTokenPassSample(date: t0, remaining: 20, granted: 20, resetsAt: oldPeriodEnd))
+        calibration.record(VercelTokenPassSample(date: t0.addingTimeInterval(86_400), remaining: 19, granted: 20, resetsAt: oldPeriodEnd))
+        XCTAssertEqual(calibration.recordedSamples().count, 2)
+
+        calibration.record(VercelTokenPassSample(date: t0.addingTimeInterval(31 * 86_400), remaining: 20, granted: 20, resetsAt: newPeriodEnd))
+        let samples = calibration.recordedSamples()
+        XCTAssertEqual(samples.count, 1)
+        XCTAssertEqual(samples.first?.resetsAt, newPeriodEnd)
+
+        // Persisted state reloads only the current period.
+        let reloaded = VercelTokenPassCalibration(defaults: defaults)
+        XCTAssertEqual(reloaded.recordedSamples(), samples)
+    }
+
+    func testRecordCapsStoredSampleHistory() {
+        let (calibration, defaults, suiteName) = makeCalibration()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+        let periodEnd = Date(timeIntervalSince1970: 2_000_000_000)
+        let count = VercelTokenPassCalibration.maximumSampleCount + 15
+
+        for index in 0..<count {
+            calibration.record(VercelTokenPassSample(
+                date: t0.addingTimeInterval(Double(index) * 60),
+                remaining: 20 - Double(index) * 0.01,
+                granted: 20,
+                resetsAt: periodEnd
+            ))
+        }
+
+        let samples = calibration.recordedSamples()
+        XCTAssertEqual(samples.count, VercelTokenPassCalibration.maximumSampleCount)
+        XCTAssertEqual(samples.first?.remaining ?? 0, 20 - 15 * 0.01, accuracy: 0.000001)
+        XCTAssertEqual(samples.last?.remaining ?? 0, 20 - Double(count - 1) * 0.01, accuracy: 0.000001)
+    }
+
+    func testPaceMathDerivesOneDollarPerDayFromKnownSamples() throws {
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+        let resetAt = t0.addingTimeInterval(13 * 86_400)
+        let samples = [
+            VercelTokenPassSample(date: t0, remaining: 20, granted: 20, resetsAt: resetAt),
+            VercelTokenPassSample(date: t0.addingTimeInterval(86_400), remaining: 19, granted: 20, resetsAt: resetAt)
+        ]
+
+        let pace = try XCTUnwrap(VercelTokenPassCalibration.pace(
+            samples: samples,
+            granted: 20,
+            remaining: 19,
+            resetsAt: resetAt,
+            now: t0.addingTimeInterval(86_400)
+        ))
+
+        XCTAssertEqual(pace.burnRatePerDay, 1.0, accuracy: 0.000001)
+        XCTAssertEqual(pace.usedSoFar, 1.0, accuracy: 0.000001)
+        // 12 days until reset at $1/day on top of $1 already used.
+        XCTAssertEqual(pace.predictedUsage, 13.0, accuracy: 0.000001)
+        XCTAssertEqual(pace.predictedPercentOfGrant, 65.0, accuracy: 0.000001)
+        XCTAssertEqual(pace.daysToExhaustion ?? 0, 19.0, accuracy: 0.000001)
+    }
+
+    func testPaceRequiresMinimumSampleSpan() throws {
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+        let resetAt = t0.addingTimeInterval(30 * 86_400)
+        func samples(span: TimeInterval) -> [VercelTokenPassSample] {
+            [
+                VercelTokenPassSample(date: t0, remaining: 20, granted: 20, resetsAt: resetAt),
+                VercelTokenPassSample(date: t0.addingTimeInterval(span), remaining: 19, granted: 20, resetsAt: resetAt)
+            ]
+        }
+
+        XCTAssertNil(VercelTokenPassCalibration.pace(
+            samples: samples(span: 60 * 60),
+            granted: 20,
+            remaining: 19,
+            resetsAt: resetAt,
+            now: t0.addingTimeInterval(60 * 60)
+        ))
+        XCTAssertNil(VercelTokenPassCalibration.pace(
+            samples: [VercelTokenPassSample(date: t0, remaining: 20, granted: 20, resetsAt: resetAt)],
+            granted: 20,
+            remaining: 20,
+            resetsAt: resetAt,
+            now: t0
+        ))
+        XCTAssertNotNil(VercelTokenPassCalibration.pace(
+            samples: samples(span: VercelTokenPassCalibration.minimumPaceSpan),
+            granted: 20,
+            remaining: 19,
+            resetsAt: resetAt,
+            now: t0.addingTimeInterval(VercelTokenPassCalibration.minimumPaceSpan)
+        ))
+        // Samples from another billing period are ignored.
+        let otherReset = resetAt.addingTimeInterval(30 * 86_400)
+        XCTAssertNil(VercelTokenPassCalibration.pace(
+            samples: [
+                VercelTokenPassSample(date: t0, remaining: 20, granted: 20, resetsAt: otherReset),
+                VercelTokenPassSample(date: t0.addingTimeInterval(86_400), remaining: 19, granted: 20, resetsAt: otherReset)
+            ],
+            granted: 20,
+            remaining: 19,
+            resetsAt: resetAt,
+            now: t0.addingTimeInterval(86_400)
+        ))
+    }
+
+    @MainActor
+    func testPaceZeroRateHandling() throws {
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+        let resetAt = t0.addingTimeInterval(13 * 86_400)
+        let samples = [
+            VercelTokenPassSample(date: t0, remaining: 19, granted: 20, resetsAt: resetAt),
+            VercelTokenPassSample(date: t0.addingTimeInterval(86_400), remaining: 19, granted: 20, resetsAt: resetAt)
+        ]
+
+        let pace = try XCTUnwrap(VercelTokenPassCalibration.pace(
+            samples: samples,
+            granted: 20,
+            remaining: 19,
+            resetsAt: resetAt,
+            now: t0.addingTimeInterval(86_400)
+        ))
+        XCTAssertEqual(pace.burnRatePerDay, 0.0, accuracy: 0.000001)
+        XCTAssertEqual(pace.predictedUsage, 1.0, accuracy: 0.000001)
+        XCTAssertEqual(pace.predictedPercentOfGrant, 5.0, accuracy: 0.000001)
+        XCTAssertNil(pace.daysToExhaustion)
+        XCTAssertEqual(StatusBarController.vercelPaceText(pace), "Pace: $0.00/day")
+    }
+
+    @MainActor
+    func testVercelPaceTextFormattingAndOverage() {
+        let normal = VercelTokenPassPace(
+            burnRatePerDay: 1,
+            usedSoFar: 1,
+            predictedUsage: 13,
+            predictedPercentOfGrant: 65,
+            daysToExhaustion: 19
+        )
+        XCTAssertEqual(StatusBarController.vercelPaceText(normal), "Pace: $1.00/day")
+        XCTAssertEqual(StatusBarController.vercelPredictText(normal, granted: 20), "~$13.00 of $20.00 (65%)")
+        XCTAssertEqual(StatusBarController.vercelRunsOutText(days: 19), "Runs out: ~19.0 days")
+
+        let over = VercelTokenPassPace(
+            burnRatePerDay: 2,
+            usedSoFar: 10,
+            predictedUsage: 26,
+            predictedPercentOfGrant: 130,
+            daysToExhaustion: 5
+        )
+        XCTAssertEqual(StatusBarController.vercelPredictText(over, granted: 20), "~$26.00 of $20.00 (+30% overage)")
+    }
+
+    func testFetchRecordsTokenPassSampleAndSkipsNullPass() async throws {
+        let (calibration, defaults, suiteName) = makeCalibration()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let provider = VercelProvider(
+            databaseURL: databaseURL,
+            session: session,
+            apiKey: "FAKE_vercel_key",
+            calibration: calibration
+        )
+        MockURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(self.liveJSON.utf8))
+        }
+
+        _ = try await provider.fetch()
+        let samples = calibration.recordedSamples()
+        XCTAssertEqual(samples.count, 1)
+        XCTAssertEqual(samples.first?.granted, 20)
+        XCTAssertEqual(samples.first?.remaining ?? .nan, 19.648900726, accuracy: 0.000000001)
+        XCTAssertEqual(samples.first?.resetsAt, VercelProvider.parseISO8601Date("2027-01-28T08:00:00.000Z"))
+
+        // A repeated identical reading is throttled instead of stacking samples.
+        _ = try await provider.fetch()
+        XCTAssertEqual(calibration.recordedSamples().count, 1)
+
+        // No active pass: no sample is recorded.
+        MockURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"balance":"5","token_pass":null,"total_used":"0.35"}"#.utf8))
+        }
+        _ = try await provider.fetch()
+        XCTAssertEqual(calibration.recordedSamples().count, 1)
+    }
+
+    @MainActor
+    func testVercelMenuShowsPaceRowsFromLocalSamples() throws {
+        let (calibration, defaults, suiteName) = makeCalibration()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let now = Date()
+        let resetAt = now.addingTimeInterval(12 * 86_400)
+        calibration.record(VercelTokenPassSample(date: now.addingTimeInterval(-86_400), remaining: 20, granted: 20, resetsAt: resetAt))
+        calibration.record(VercelTokenPassSample(date: now, remaining: 19, granted: 20, resetsAt: resetAt))
+
+        let details = DetailedUsage(
+            creditsBalance: 5,
+            vercelTokenPassGranted: 20,
+            vercelTokenPassRemaining: 19,
+            vercelTokenPassReset: resetAt,
+            vercelLifetimeSpend: 0.35
+        )
+        let submenu = StatusBarController(startBackgroundServices: false)
+            .createDetailSubmenu(details, identifier: .vercel, vercelCalibration: calibration)
+        let texts = submenu.items.flatMap { item in
+            [item.title] + (item.view?.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? [])
+        }
+
+        XCTAssertTrue(texts.contains("Pace: $1.00/day"), "\(texts)")
+        XCTAssertTrue(texts.contains("Predict: ~$13.00 of $20.00 (65%)"), "\(texts)")
+        XCTAssertTrue(texts.contains("Runs out: ~19.0 days"), "\(texts)")
+    }
+
     // MARK: - Credential store
 
     func testFetchReadsKeyFromReadOnlyCredentialStore() async throws {
+        let (calibration, defaults, suiteName) = makeCalibration()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         try createCredentialDatabase(key: "FAKE_stored_key")
         let before = try Data(contentsOf: databaseURL)
         var seenAuthorization: String?
@@ -267,11 +628,16 @@ final class VercelProviderTests: XCTestCase {
             return (response, Data(self.liveJSON.utf8))
         }
 
-        let result = try await VercelProvider(databaseURL: databaseURL, session: session).fetch()
+        let result = try await VercelProvider(
+            databaseURL: databaseURL,
+            session: session,
+            calibration: calibration
+        ).fetch()
 
         XCTAssertEqual(seenAuthorization, "Bearer FAKE_stored_key")
         XCTAssertEqual(result.details?.authSource, databaseURL.path)
         XCTAssertEqual(result.details?.creditsBalance, 5.0)
+        XCTAssertEqual(calibration.recordedSamples().count, 1)
         XCTAssertEqual(try Data(contentsOf: databaseURL), before, "Credential database must stay unchanged")
     }
 

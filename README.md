@@ -42,7 +42,7 @@ Download the latest `.dmg` file from the [**Releases**](https://github.com/opggi
 |----------|------|-------------|
 | **OpenRouter** | Pay-as-you-go | Credits balance, daily/weekly/monthly cost |
 | **OpenCode Zen** | Pay-as-you-go | Daily history (30 days), model breakdown |
-| **Vercel AI Gateway** | Pay-as-you-go | Token Pass monthly usage, team balance, lifetime spend |
+| **Vercel AI Gateway** | Pay-as-you-go | Token Pass monthly allowance for featured models (used %, remaining, reset), locally derived burn-rate pace/predict from credit samples, separate AI Gateway credits as pay-as-you-go fallback, lifetime spend |
 | **GitHub Copilot Add-on** | Pay-as-you-go | Usage-based billing after exceeding quota |
 | **Claude** | Quota-based | 5h/7d usage windows, Sonnet/Opus breakdown |
 | **Codex** | Quota-based | Primary/Secondary quotas, plan type |
@@ -433,6 +433,8 @@ does not own, because rotating a token used by another tool logs that tool out.
 MiniMax Coding Plan uses `https://api.minimax.io/v1/api/openplatform/coding_plan/remains` and is displayed with explicit 5h used and weekly used windows in the provider submenu.
 
 OpenCode Go reads the API key from the OpenCode auth entry `opencode-go`. Current usage is exposed by the OpenCode dashboard, so live usage also needs `OPENCODE_GO_WORKSPACE_ID` and `OPENCODE_GO_AUTH_COOKIE`, or a local `~/.config/opencode-bar/opencode-go.json` file with `workspaceId` and `authCookie`.
+
+Vercel AI Gateway reads the API key from OpenCode's credential database (`opencode.db`) and calls the public credits endpoint. The provider exposes no free usage-history API, so the Token Pass burn-rate **Pace**, **Predict**, and **Runs out** rows are derived locally from persisted credit samples (each billing period keyed by `token_pass.resets_at`). Early in a period, before samples span enough time, the submenu shows `Pace: collecting samples`.
 
 Grok reads identity from `~/.grok/auth.json`, uses the email address as the subscription scope, and fetches monthly billing usage from Grok's gRPC-web billing endpoint with the Grok CLI bearer token.
 

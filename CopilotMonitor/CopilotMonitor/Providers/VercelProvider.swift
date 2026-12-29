@@ -4,14 +4,158 @@ import os.log
 
 private let logger = Logger(subsystem: "com.opencodeproviders", category: "VercelProvider")
 
+/// One point-in-time Token Pass reading used for local burn-rate pacing.
+struct VercelTokenPassSample: Codable, Equatable {
+    let date: Date
+    let remaining: Double
+    let granted: Double
+    let resetsAt: Date
+}
+
+/// Locally derived pace metrics for the Token Pass monthly allowance.
+struct VercelTokenPassPace: Equatable {
+    let burnRatePerDay: Double
+    let usedSoFar: Double
+    let predictedUsage: Double
+    let predictedPercentOfGrant: Double
+    let daysToExhaustion: Double?
+}
+
+/// Persists Token Pass samples and derives burn-rate pacing locally.
+///
+/// The credits endpoint is point-in-time, so pacing comes from samples recorded
+/// on each successful fetch. Samples are scoped to the billing period identified
+/// by `resets_at`: a new period discards the old samples so pace never mixes
+/// periods.
+final class VercelTokenPassCalibration {
+    static let shared = VercelTokenPassCalibration()
+
+    static let maximumSampleCount = 200
+    static let minimumRecordSpacing: TimeInterval = 15 * 60
+    static let minimumPaceSpan: TimeInterval = 2 * 60 * 60
+
+    private static let samplesKey = "vercel_token_pass_v1.samples"
+
+    private let defaults: UserDefaults
+    private let queue = DispatchQueue(label: "com.opencodeproviders.VercelTokenPassCalibration")
+    private var samples: [VercelTokenPassSample] = []
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.samplesKey),
+           let decoded = try? JSONDecoder().decode([VercelTokenPassSample].self, from: data) {
+            let sorted = decoded.sorted { $0.date < $1.date }
+            if let latestPeriod = sorted.last?.resetsAt {
+                samples = sorted.filter { $0.resetsAt == latestPeriod }
+            }
+        }
+    }
+
+    func recordedSamples() -> [VercelTokenPassSample] {
+        queue.sync { samples }
+    }
+
+    /// Records one official reading. Identical readings are only kept as a
+    /// periodic heartbeat so polling does not fill storage; a changed remaining
+    /// value is recorded immediately.
+    func record(_ sample: VercelTokenPassSample) {
+        queue.sync {
+            // A new `resets_at` means a new billing period; never mix periods.
+            samples.removeAll { $0.resetsAt != sample.resetsAt }
+
+            if let last = samples.last,
+               last.remaining == sample.remaining,
+               sample.date.timeIntervalSince(last.date) < Self.minimumRecordSpacing {
+                return
+            }
+
+            samples.append(sample)
+            samples.sort { $0.date < $1.date }
+            if samples.count > Self.maximumSampleCount {
+                samples.removeFirst(samples.count - Self.maximumSampleCount)
+            }
+            if let data = try? JSONEncoder().encode(samples) {
+                defaults.set(data, forKey: Self.samplesKey)
+            }
+        }
+    }
+
+    func currentPace(
+        granted: Double,
+        remaining: Double,
+        resetsAt: Date,
+        now: Date = Date()
+    ) -> VercelTokenPassPace? {
+        Self.pace(
+            samples: recordedSamples(),
+            granted: granted,
+            remaining: remaining,
+            resetsAt: resetsAt,
+            now: now
+        )
+    }
+
+    /// Pure burn-rate projection from local samples. Requires at least two
+    /// same-period samples spanning `minimumSpan`; shorter spans return nil so
+    /// the UI shows the collecting state instead of a noisy forecast.
+    static func pace(
+        samples: [VercelTokenPassSample],
+        granted: Double,
+        remaining: Double,
+        resetsAt: Date,
+        now: Date = Date(),
+        minimumSpan: TimeInterval = VercelTokenPassCalibration.minimumPaceSpan
+    ) -> VercelTokenPassPace? {
+        guard granted > 0, granted.isFinite, remaining.isFinite else { return nil }
+
+        let periodSamples = samples
+            .filter { $0.resetsAt == resetsAt }
+            .sorted { $0.date < $1.date }
+        guard periodSamples.count >= 2,
+              let oldest = periodSamples.first,
+              let newest = periodSamples.last else {
+            return nil
+        }
+
+        let elapsedSeconds = newest.date.timeIntervalSince(oldest.date)
+        guard elapsedSeconds > 0, elapsedSeconds >= minimumSpan else { return nil }
+
+        let consumed = oldest.remaining - newest.remaining
+        let burnRatePerSecond = max(0, consumed / elapsedSeconds)
+        let burnRatePerDay = burnRatePerSecond * 86_400
+
+        let usedSoFar = max(0, granted - remaining)
+        let secondsUntilReset = max(0, resetsAt.timeIntervalSince(now))
+        let predictedUsage = usedSoFar + burnRatePerSecond * secondsUntilReset
+        let predictedPercent = (predictedUsage / granted) * 100
+        let daysToExhaustion: Double? = burnRatePerDay > 0 ? remaining / burnRatePerDay : nil
+
+        return VercelTokenPassPace(
+            burnRatePerDay: burnRatePerDay,
+            usedSoFar: usedSoFar,
+            predictedUsage: predictedUsage,
+            predictedPercentOfGrant: predictedPercent,
+            daysToExhaustion: daysToExhaustion
+        )
+    }
+}
+
 /// Provider for Vercel AI Gateway credits.
 ///
 /// Reads the API key from OpenCode's SQLite credential store (read-only) and
-/// queries the public credits endpoint. The response reports a team credit
-/// balance, lifetime spend, and an optional Token Pass grant with its own
-/// monthly reset; `balance` and `total_used` are separate USD ledgers.
-/// `payAsYouGo.cost` stays nil because a balance and lifetime spend are not
-/// spend for the current period and must not enter the aggregate spend total.
+/// queries the public credits endpoint. The account has two separate USD pools:
+/// - Token Pass allowance (`token_pass`): the headline monthly subscription
+///   grant, shared across all featured models. It is not billed against the
+///   gateway credits.
+/// - AI Gateway credits (`balance`): prepaid pay-as-you-go credits that pay for
+///   non-featured models and fast variants, and act as the fallback once the
+///   Token Pass allowance runs out.
+///
+/// `token_pass` may be null (no active pass), so the UI shows the pass remaining
+/// when available and falls back to the gateway credits otherwise. `total_used`
+/// is lifetime spend. `payAsYouGo.cost` stays nil because neither a remaining
+/// balance nor lifetime spend is current-period spend and must not enter the
+/// aggregate spend total.
 final class VercelProvider: ProviderProtocol {
     let identifier: ProviderIdentifier = .vercel
     let type: ProviderType = .payAsYouGo
@@ -22,14 +166,21 @@ final class VercelProvider: ProviderProtocol {
     private let session: URLSession
     /// Optional injected API key for tests; falls back to the credential store.
     private let apiKeyOverride: String?
+    private let calibration: VercelTokenPassCalibration
 
     private static let creditsEndpoint = "https://ai-gateway.vercel.sh/v1/credits"
 
-    init(databaseURL: URL? = nil, session: URLSession = .shared, apiKey: String? = nil) {
+    init(
+        databaseURL: URL? = nil,
+        session: URLSession = .shared,
+        apiKey: String? = nil,
+        calibration: VercelTokenPassCalibration = .shared
+    ) {
         self.databaseURL = databaseURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/share/opencode/opencode.db")
         self.session = session
         self.apiKeyOverride = apiKey
+        self.calibration = calibration
     }
 
     // MARK: - API Models
@@ -154,6 +305,17 @@ final class VercelProvider: ProviderProtocol {
         }
 
         let credits = try Self.parseCredits(data)
+        if let tokenPass = credits.tokenPass,
+           let granted = tokenPass.granted,
+           let remaining = tokenPass.remaining,
+           let resetsAt = tokenPass.resetsAt {
+            calibration.record(VercelTokenPassSample(
+                date: Date(),
+                remaining: remaining,
+                granted: granted,
+                resetsAt: resetsAt
+            ))
+        }
         let result = Self.makeResult(from: credits, authSource: databaseURL.path)
         logger.info("Vercel AI Gateway credits fetched")
         return result

@@ -73,7 +73,8 @@ extension StatusBarController {
         _ details: DetailedUsage,
         identifier: ProviderIdentifier,
         accountId: String? = nil,
-        balanceInfos: [ProviderBalanceInfo]? = nil
+        balanceInfos: [ProviderBalanceInfo]? = nil,
+        vercelCalibration: VercelTokenPassCalibration = .shared
     ) -> NSMenu {
         let submenu = NSMenu()
         let subscriptionAccountId = resolvedSubscriptionAccountId(details: details, fallback: accountId)
@@ -230,11 +231,18 @@ extension StatusBarController {
                 let used = max(granted - remaining, 0)
                 let usagePercent = min(max((used / granted) * 100.0, 0), 999)
                 createUsageWindowRow(
-                    label: "Token Pass (Monthly)",
+                    label: "Token Pass (Monthly Allowance)",
                     usagePercent: usagePercent,
                     resetDate: details.vercelTokenPassReset,
                     isMonthly: true
                 ).forEach { submenu.addItem($0) }
+
+                let allowanceHint = NSMenuItem()
+                allowanceHint.view = createDisabledLabelView(
+                    text: "Shared monthly allowance for featured models.",
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Token Pass Allowance")
+                )
+                submenu.addItem(allowanceHint)
 
                 let usedItem = NSMenuItem()
                 usedItem.view = createDisabledLabelView(
@@ -249,6 +257,31 @@ extension StatusBarController {
                     icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Token Pass Remaining")
                 )
                 submenu.addItem(remainingItem)
+
+                if let resetAt = details.vercelTokenPassReset {
+                    if let pace = vercelCalibration.currentPace(
+                        granted: granted,
+                        remaining: remaining,
+                        resetsAt: resetAt
+                    ) {
+                        let paceItem = NSMenuItem()
+                        paceItem.view = createVercelPaceView(pace: pace, granted: granted)
+                        submenu.addItem(paceItem)
+
+                        if let days = pace.daysToExhaustion, days > 0 {
+                            let runsOutItem = NSMenuItem()
+                            runsOutItem.view = createDisabledLabelView(
+                                text: Self.vercelRunsOutText(days: days),
+                                icon: NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Estimated Exhaustion")
+                            )
+                            submenu.addItem(runsOutItem)
+                        }
+                    } else {
+                        let collectingItem = NSMenuItem()
+                        collectingItem.view = createDisabledLabelView(text: "Pace: collecting samples")
+                        submenu.addItem(collectingItem)
+                    }
+                }
                 hasTokenPassRows = true
             } else {
                 // Without both grant and remaining, omit the monthly usage math
@@ -256,7 +289,7 @@ extension StatusBarController {
                 if let granted = details.vercelTokenPassGranted {
                     let item = NSMenuItem()
                     item.view = createDisabledLabelView(
-                        text: String(format: "Token Pass granted: $%.2f", granted),
+                        text: String(format: "Token Pass allowance granted: $%.2f", granted),
                         icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Token Pass Granted")
                     )
                     submenu.addItem(item)
@@ -265,7 +298,7 @@ extension StatusBarController {
                 if let remaining = details.vercelTokenPassRemaining {
                     let item = NSMenuItem()
                     item.view = createDisabledLabelView(
-                        text: String(format: "Token Pass remaining: $%.2f", remaining),
+                        text: String(format: "Token Pass allowance remaining: $%.2f", remaining),
                         icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Token Pass Remaining")
                     )
                     submenu.addItem(item)
@@ -277,7 +310,7 @@ extension StatusBarController {
                     formatter.timeZone = TimeZone.current
                     let item = NSMenuItem()
                     item.view = createDisabledLabelView(
-                        text: "Token Pass resets: \(formatter.string(from: resetDate))",
+                        text: "Token Pass allowance resets: \(formatter.string(from: resetDate))",
                         icon: NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: "Token Pass Reset")
                     )
                     submenu.addItem(item)
@@ -322,10 +355,20 @@ extension StatusBarController {
             if let balance = details.creditsBalance {
                 let item = NSMenuItem()
                 item.view = createDisabledLabelView(
-                    text: String(format: "Team balance: $%.2f", balance),
-                    icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Team Balance")
+                    text: String(format: "AI Gateway Credits: $%.2f", balance),
+                    icon: NSImage(systemSymbolName: "creditcard", accessibilityDescription: "AI Gateway Credits")
                 )
                 submenu.addItem(item)
+
+                // Separate pool from the Token Pass allowance above: these
+                // prepaid credits cover non-featured models and are the fallback
+                // once the pass runs out.
+                let creditsHint = NSMenuItem()
+                creditsHint.view = createDisabledLabelView(
+                    text: "Pay-as-you-go fallback when the allowance runs out.",
+                    icon: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "AI Gateway Credits Fallback")
+                )
+                submenu.addItem(creditsHint)
             }
 
             if let lifetime = details.vercelLifetimeSpend {
@@ -1918,6 +1961,89 @@ extension StatusBarController {
                 leftTextField.trailingAnchor.constraint(lessThanOrEqualTo: rightTextField.leadingAnchor, constant: -dotSpacing)
             ])
         }
+
+        return view
+    }
+
+    // MARK: - Vercel Token Pass Pace Rows
+
+    static func vercelPaceText(_ pace: VercelTokenPassPace) -> String {
+        String(format: "Pace: $%.2f/day", pace.burnRatePerDay)
+    }
+
+    static func vercelPredictText(_ pace: VercelTokenPassPace, granted: Double) -> String {
+        if pace.predictedPercentOfGrant > 100 {
+            let overagePercent = max(0, pace.predictedPercentOfGrant - 100)
+            return String(format: "~$%.2f of $%.2f (+%.0f%% overage)", pace.predictedUsage, granted, overagePercent)
+        }
+        return String(format: "~$%.2f of $%.2f (%.0f%%)", pace.predictedUsage, granted, pace.predictedPercentOfGrant)
+    }
+
+    static func vercelRunsOutText(days: Double) -> String {
+        String(format: "Runs out: ~%.1f days", days)
+    }
+
+    /// One-row burn-rate summary: "Pace: $X.XX/day" on the left and the
+    /// projected share of the grant on the right. The predict value uses the
+    /// warning color only when the projection exceeds the grant (slightlyFast
+    /// up to 130%, tooFast above), matching the other providers' pace rows.
+    private func createVercelPaceView(pace: VercelTokenPassPace, granted: Double) -> NSView {
+        let menuWidth: CGFloat = MenuDesignToken.Dimension.menuWidth
+        let itemHeight: CGFloat = MenuDesignToken.Dimension.itemHeight
+        let leadingOffset: CGFloat = MenuDesignToken.Spacing.leadingOffset
+        let trailingMargin: CGFloat = MenuDesignToken.Spacing.trailingMargin
+        let minimumGap: CGFloat = MenuDesignToken.Spacing.submenuIndent
+        let fontSize: CGFloat = MenuDesignToken.Dimension.fontSize
+
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: menuWidth, height: itemHeight))
+
+        let leftTextField = NSTextField(labelWithString: Self.vercelPaceText(pace))
+        leftTextField.font = NSFont.systemFont(ofSize: fontSize)
+        leftTextField.textColor = .secondaryLabelColor
+        leftTextField.lineBreakMode = .byTruncatingTail
+        leftTextField.maximumNumberOfLines = 1
+        leftTextField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        leftTextField.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(leftTextField)
+
+        let rightTextField = NSTextField(labelWithString: "")
+        let rightAttributedString = NSMutableAttributedString()
+        rightAttributedString.append(NSAttributedString(
+            string: "Predict: ",
+            attributes: [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.secondaryLabelColor]
+        ))
+        let predictValueColor: NSColor
+        if pace.predictedPercentOfGrant > 130 {
+            predictValueColor = PaceStatus.tooFast.color
+        } else if pace.predictedPercentOfGrant > 100 {
+            predictValueColor = PaceStatus.slightlyFast.color
+        } else {
+            predictValueColor = .secondaryLabelColor
+        }
+        rightAttributedString.append(NSAttributedString(
+            string: Self.vercelPredictText(pace, granted: granted),
+            attributes: [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: predictValueColor]
+        ))
+        rightTextField.attributedStringValue = rightAttributedString
+        rightTextField.isBezeled = false
+        rightTextField.isEditable = false
+        rightTextField.isSelectable = false
+        rightTextField.drawsBackground = false
+        rightTextField.alignment = .right
+        rightTextField.lineBreakMode = .byTruncatingTail
+        rightTextField.maximumNumberOfLines = 1
+        rightTextField.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rightTextField.setContentHuggingPriority(.required, for: .horizontal)
+        rightTextField.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(rightTextField)
+
+        NSLayoutConstraint.activate([
+            leftTextField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: leadingOffset),
+            leftTextField.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            rightTextField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -trailingMargin),
+            rightTextField.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            leftTextField.trailingAnchor.constraint(lessThanOrEqualTo: rightTextField.leadingAnchor, constant: -minimumGap)
+        ])
 
         return view
     }

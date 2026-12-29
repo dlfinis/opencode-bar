@@ -1112,6 +1112,27 @@ final class StatusBarController: NSObject {
         String(format: "$%.2f", cost)
     }
 
+    /// Headline USD amount for balance-style pay-as-you-go providers.
+    ///
+    /// Vercel reports two separate pools: the monthly Token Pass allowance
+    /// (used for featured models) and AI Gateway credits (prepaid pay-as-you-go
+    /// fallback when the pass runs out). The Token Pass remaining is the number
+    /// the user tracks, so prefer it when present and fall back to the gateway
+    /// credits only when there is no active pass or its remaining is unreadable.
+    static func payAsYouGoHeadlineBalance(
+        identifier: ProviderIdentifier,
+        cost: Double?,
+        details: DetailedUsage?
+    ) -> Double {
+        if let cost {
+            return cost
+        }
+        if identifier == .vercel, let tokenPassRemaining = details?.vercelTokenPassRemaining {
+            return tokenPassRemaining
+        }
+        return details?.creditsBalance ?? 0
+    }
+
     private func formatCostOrStatusBarBrand(_ cost: Double) -> String {
         if cost <= 0 {
             return "OC Bar"
@@ -1575,9 +1596,11 @@ final class StatusBarController: NSObject {
     private func formatProviderForStatusBar(identifier: ProviderIdentifier, result: ProviderResult) -> String {
         switch result.usage {
         case .payAsYouGo(_, let cost, _):
-            // Balance-style providers leave `cost` nil and expose the remaining
-            // balance from details instead, mirroring the pay-as-you-go row title.
-            let costText = formatCostForStatusBar(cost ?? result.details?.creditsBalance ?? 0)
+            // Balance-style providers leave `cost` nil and expose the headline
+            // amount from details instead, mirroring the pay-as-you-go row title.
+            let costText = formatCostForStatusBar(
+                Self.payAsYouGoHeadlineBalance(identifier: identifier, cost: cost, details: result.details)
+            )
             return costText
         case .quotaBased:
             let maxPercent = preferredUsedPercentForStatusBar(identifier: identifier, result: result) ?? result.usage.usagePercentage
@@ -1897,9 +1920,13 @@ final class StatusBarController: NSObject {
                 } else if let result {
                     if case .payAsYouGo(_, let cost, _) = result.usage {
                         hasPayAsYouGo = true
-                        // Balance-style providers (DeepSeek) leave `cost` nil and
-                        // surface the remaining balance through details.
-                        let costValue = cost ?? result.details?.creditsBalance ?? 0.0
+                        // Balance-style providers (DeepSeek, Vercel) leave `cost`
+                        // nil and surface the headline balance through details.
+                        let costValue = Self.payAsYouGoHeadlineBalance(
+                            identifier: identifier,
+                            cost: cost,
+                            details: result.details
+                        )
                         let title: String
                         if let balanceInfos = result.balanceInfos, !balanceInfos.isEmpty {
                             // Only surface funded currencies in the main row (a
